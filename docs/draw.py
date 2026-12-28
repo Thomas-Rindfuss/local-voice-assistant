@@ -102,8 +102,8 @@ def steps(c):
     p.box(710, 137, 124, 26, "modelbg", "model", 13)
     p.text(772, 155, "no tool needed", 12.5, "model", True)
     p.arrow((916, 132), (916, 178), (181, 178), (181, 134))
-    p.box(300, 165, 280, 26, "card", r=13)
-    p.text(440, 183, "9  listens 5 more seconds for a follow-up", 12.5, "soft")
+    p.box(265, 165, 350, 26, "card", r=13)
+    p.text(440, 183, "9  Follow-up: the Dot listens for 5 more seconds", 12.5, "soft")
     return p
 
 
