@@ -1,0 +1,375 @@
+# Local voice assistant
+
+A voice assistant that runs on your own Windows PC. Speech recognition, the language model, the voice and the device
+control are all local. Only weather, web search, local business lookup and Google (if you connect it) use the internet.
+
+You can talk to it through a [web page](#the-web-page) on your PC, or through an Echo Dot running
+[echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist).
+
+## What it does
+
+- **Simple commands skip the language model.** "Set the kitchen to 50% and turn off the bedroom lights" is understood by
+  strict rules in `agent/quick.py`. Anything they can't read with certainty goes to the model.
+- **Follow-ups:** "now set them to 20%", "and the bedroom as well", "no, the bedroom" and "undo that".
+- Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
+- Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
+- Read-only Gmail and Google Calendar. **Not yet tested with a real Google account.**
+- `agent/guard.py` blocks device control for the rest of a request once the model has read an email, the calendar or anything
+  from the web.
+
+On an RTX 5080, simple light commands started getting a spoken reply about 1.3 seconds after the end of speech (two
+commands), and questions to the model after about 1.9 seconds (median of ten, without tools).
+
+## The web page
+
+You don't need an Echo to use the assistant. The voice server includes a web page that uses your PC's own microphone and
+speakers. It opens by itself when you start `voice\Start Voice.cmd`, or go to http://localhost:8090 on the same PC.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/page-dark.png">
+  <img alt="The voice page, listening. It shows a conversation: a request to set the kitchen to 50% and turn off the gym lights, a note that the lights tool was used, and the reply. Below are a Mute button, a push to talk box, a choice of how long to wait before replying, and a box to type in." src="docs/img/page-light.png" width="570">
+</picture>
+
+Press **Start talking**, allow the microphone, and speak. There is no wake word: it listens as long as the page is open and
+not muted. You can also:
+
+- **Type** instead of talking. This works without a microphone.
+- **Interrupt** a reply by talking over it, or with the Stop reply button.
+- **Use push to talk**, so it listens only while you hold the button or the space bar. This helps in a noisy room.
+- **Choose how long it waits** after you stop talking: short, normal or long.
+- **See what it did:** the page shows what it heard, which tools it used, what it answered and how long the reply took.
+
+The page and the Echo Dot can be used at the same time. They share one assistant, so you can start on one and carry on with
+the other. Only one page can be open at a time. Timers are announced on the Dot if it is connected, and otherwise on the
+page. The page is one file, `voice/page.html`, with no other libraries.
+
+## How it works
+
+The idea is simple: **use plain code whenever it is certain what you meant, and the language model for everything else.**
+You talk and listen through the Echo Dot or the web page. The thinking happens on your PC.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/overview-dark.svg">
+  <img alt="The Echo Dot sends what it hears to your PC. The PC works out the words, then plain rules handle the request if they are certain, and a Strands agent with Muse Glimmer 1.5 if not. Both control the lights, fans and timers through the same code. The agent can also use internet services. The reply is spoken through the Dot." src="docs/img/overview-light.svg">
+</picture>
+
+### From your voice to a reply
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/steps-dark.svg">
+  <img alt="Wake word, voice activity, end of turn, speech to text, rules, agent if needed, tools, text to speech, then listening again for a follow-up. When the rules are sure they go straight to the tools, and the agent goes straight to speech when it needs no tool." src="docs/img/steps-light.svg">
+</picture>
+
+| Step | What happens | Where |
+|---|---|---|
+| **1. Wake word** | The Dot itself listens for "Hey Jarvis" and sends no sound to the PC until it hears it. The web page needs no wake word: it listens while it is open and not muted | Echo Dot |
+| **2. Voice activity (VAD)** | Silero looks at every 32 ms of sound and says how likely it is to be speech | `voice/speech.py` |
+| **3. End of turn** | After 0.3 s of quiet, Smart Turn judges from the sound whether you finished or only paused. If finished, it waits for 0.64 s of quiet in all; if not, 1.5 s | `voice/speech.py` |
+| **4. Speech to text (ASR)** | Parakeet turns the whole sentence into text. It is given your device names as a **custom vocabulary** (formally *contextual biasing*, also called phrase boosting or hints), so when a sound could be two things, it leans towards a name in your home: "gym lights" rather than "Jim lights". The list is made from your connected devices and refreshed every ten minutes. It is a nudge, not a rule: it helped most with noise and echo, made no difference in clear speech, and can now and then turn a similar word into a device name | `voice/speech.py` |
+| **5. Reasoning by code** | Strict rules try to understand the sentence. See below | `agent/quick.py` |
+| **6. Fallback to the model** | If the rules aren't certain, a Strands agent asks Muse Glimmer 1.5 | `agent/home_agent.py` |
+| **7. Tools** | Tools do the actual work: switch a light, set a timer, check the weather. Lights, fans and timers work the same way whether invoked by the rules or the agent | `agent/` |
+| **8. Text to speech (TTS)** | The text is first prepared for speaking: "50%" becomes "50 percent", and a word the voice gets wrong can be respelled. So far that is only "live": in "the stream is live" it is sent as "lyve", to rhyme with "five", while "I live here" is left alone. The reply is **streamed in sentence-sized chunks**: Pocket TTS starts on the first sentence while the model is still writing the next, and its audio is sent as it is made. This keeps the *time to first audio* short, so a long answer starts about as soon as a short one | `voice/speech.py` |
+| **9. Follow-up** | The Dot listens for 5 more seconds without the wake word, if it has [our change](#follow-up-listening). Saying the wake word during a reply interrupts it | `voice/echo.py` |
+
+The speech models run on the processor, which leaves the graphics card to the language model.
+
+### Reasoning by code, then by the model
+
+Every request goes to the rules first. The rules are ordinary code, separate from the Strands agent:
+
+- **If the rules understand the request**, they carry it out, and the agent is never called.
+- **If they don't**, the request goes to the agent, which uses the language model.
+
+It still feels like one assistant. Both control your devices through the same code, and the rules add what they did to the
+agent's conversation, so the agent knows about it if you ask next. The choice between them is made in `Engines.ask()` in
+`voice/server.py`.
+
+Most of what people ask a voice assistant at home is short and predictable. Code answers that in a fraction of a second,
+gives the same result every time, and works even if the model is off.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/decide-dark.svg">
+  <img alt="If your words are about the last change, or if every word fits a rule and there is only one way to read them, code does it. Otherwise the model is asked." src="docs/img/decide-light.svg">
+</picture>
+
+Three choices make this safe:
+
+- **The rules never guess.** It is better to send ten sentences too many to the model than to switch the wrong light once.
+- **A request is handled once.** After a rule has acted, the same request never goes to the model, which might do it again.
+- **Changes can be undone.** Each device's state is noted before a change (`agent/journal.py`) and remembered for two
+  minutes. That is how "no, the bedroom" can put the first light back and change the right one.
+
+| You say | Handled by |
+|---|---|
+| "Set the kitchen to 50% and turn off the gym lights" | Code |
+| "Set a timer for ten minutes" | Code |
+| "And the bedroom as well" (just after a change) | Code |
+| "Make it cosy in here" | Model, which may use the light tool |
+| "Do I need an umbrella tomorrow?" | Model, with the weather tool |
+| "Why is the sky blue?" | Model, no tool |
+
+### The agent and its tools
+
+The model can't do anything by itself. It asks for a tool, the agent runs it, and the model puts the result into words. It
+may do this several times for one request.
+
+| Tools | Talk to | Internet? |
+|---|---|---|
+| Lights and plugs | Philips Hue bridge, Kasa devices | No |
+| Ceiling fans | Tuya-based fans | No, after connecting once |
+| Timers, reminders, time | A file on your PC | No |
+| Weather | Open-Meteo | Yes |
+| Local business lookup: what is nearby and when it is open | OpenStreetMap | Yes |
+| Web search | Tavily | Yes |
+| Email and calendar, read-only (not yet tested with a real account) | Google | Yes |
+
+- **The guard** (`agent/guard.py`) is there because emails and web pages are written by strangers and could contain
+  instructions meant for the model. Once the model has read an email, the calendar, web results or local business results,
+  it can't control devices, set reminders or save memories for the rest of that request. The text is then removed from the conversation. The model's own reply stays, so this lowers
+  the risk but doesn't remove it.
+- **Tools report honestly.** They say "Done" only when the device, or its bridge, accepted the change.
+- **Memory** comes in two kinds, both kept as files in `agent/data/`:
+  - **Short-term:** the recent conversation, so "what about tomorrow?" makes sense after a question about the weather.
+  - **Long-term:** lasting facts and preferences you tell it, which the model saves with its memory tool. For example,
+    "remember that trash day is Tuesday", "my daughter is allergic to peanuts" or "I like the bedroom lights at 20% at
+    night". Weeks later you can ask "what day is trash day?"
+
+### The tools as examples
+
+Each tool is a plain Python function with `@tool` above it. Its description is what the model reads to decide when to use it.
+
+| File in `agent/` | Shows how to | Needs from this project |
+|---|---|---|
+| `web_search.py` | Call a web service with a key and mark the results as untrusted. The simplest one to start with | Nothing |
+| `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
+| `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
+| `timers.py` | Keep a list that survives a restart | Nothing |
+| `google_tools.py`, `connect_google.py` | Sign in to Google and read email and calendars | `timers.py`, `windows_crypt.py` |
+| `hue.py` | Pair with a Hue bridge and control it locally | `names.py`, `journal.py`, `windows_crypt.py`, `home_settings.py` |
+| `lights.py` | Put two makes of light behind one tool | `hue.py`, `kasa.py`, `names.py` |
+| `fans.py` | Control a device and wait until it confirms | `iot.py`, `names.py`, `journal.py`, `windows_crypt.py` |
+
+### Speaking first: timers and reminders
+
+Timers don't wait for you to say something. `voice/alerts.py` checks twice a second, waits for a quiet moment so it doesn't
+talk over you, then plays a chime and says what is due, on the Dot or else on the open web page.
+A timer is said three times and a reminder twice, unless you say the wake word or press the Dot's button first.
+
+### Follow-up listening
+
+After a reply, the Dot can listen again for 5 seconds, so you can carry on without the wake word:
+
+> "Hey Jarvis, set the kitchen to 50%." *"Kitchen lights at 50 percent."* "And the bedroom as well."
+
+**Why the Dot needs a change.** In Wyoming mode, the official echo-dot-assist starts listening only when it hears the wake
+word or you press the button. The PC has no way to ask it to listen again. Our change adds one message for that:
+
+1. When the Dot has finished playing a reply, the PC sends it `continue-conversation`.
+2. The Dot starts listening, with its light ring on and no sound. It ignores the message if it is muted, already busy,
+   ringing or in a call.
+3. It tells the PC that this is a follow-up (`"follow_up": true` in its `run-pipeline` message), so the PC waits only
+   5 seconds for you to speak.
+
+It is about 20 lines of C, in `main.c`, `core.h` and `proto_wyoming.c` under `src/hassmic/`. You have to add it, build
+echo-dot-assist yourself and install that build. An official update would remove it again.
+
+**When it stops listening:** you say nothing for 5 seconds, you say "thanks" or "that's all", or there have been 10
+follow-ups in a row, so a TV can't keep it going for ever.
+
+**Without the change,** the Dot ignores the message, and you say "Hey Jarvis" each time. "And the bedroom as well" still
+works that way, for two minutes after a change. To turn follow-up listening off, put `"follow_up": 0` in
+`voice\echo.json`. The number is how many seconds to listen.
+
+### Where the time goes
+
+| Part of a reply | About |
+|---|---|
+| Making sure you have finished | 0.64 s |
+| Speech to text | 0.1 s |
+| Rules, for a light | up to 0.5 s, mostly waiting for the light |
+| Model, for a short answer without tools | 1 s |
+| First sound of the voice | 0.1 s |
+
+Measured on one PC with an RTX 5080. A request that needs a tool asks the model at least twice, so it takes longer.
+
+### Running on a smaller machine
+
+Only the language model needs the graphics card. The rules, speech recognition and voice already run on the processor, so
+this could be adapted to a less capable machine in three ways. The first needs only settings. The other two need small
+code changes. None of the three has been tried yet.
+
+**1. Keep the model on another computer.** Start it there with `start-server.ps1 -Network`. On the small machine, set the
+environment variable `MUSE_BASE_URL` to its address, such as `http://192.168.1.50:8080/v1`, and `MUSE_API_KEY` to the key in
+its `api-key.txt`. Windows Firewall on the model's computer has to allow the connection.
+
+**2. Use a low-cost model in the cloud**, such as Anthropic's Claude Haiku 5.5 (`claude-haiku-5-5`). Strands supports it, so
+the rules, tools and guard stay as they are.
+
+- **What to change:** install `strands-agents[anthropic]`, and in `build_agent()` in `agent/home_agent.py` use
+  `AnthropicModel` in place of `OpenAIModel`, with your own API key. In `voice/server.py`, replace
+  `thinking_budget_tokens`, which is only for the local model, with a low effort setting to keep replies quick.
+- **What you give up:** those requests are no longer private to your home. The words you said, the recent conversation and
+  what the tools return, including email and calendar if connected, go to the provider. The sound of your voice doesn't.
+  It also costs a little per request and needs the internet. Commands the rules understand still work without it.
+
+**3. Use no model at all**, only the rules.
+
+- **Would still work:** lights, plugs, fans, timers, the time and date, and follow-ups such as "undo that".
+- **Would be lost:** open questions, loosely worded requests, and everything only the model can call today: weather,
+  reminders, web search, local business lookup, email and calendar. Common ones, such as the weather, could get rules of
+  their own.
+- **What to change:** in `Engines.ask()`, answer "Sorry, I can't do that" where it now calls the agent. `api-key.txt` still has to
+  exist, because the agent is set up when the server starts, but it can hold any text.
+
+On a small machine, speech recognition and the voice would probably set the speed.
+
+## What you need
+
+- Windows 11. Some saved keys use Windows' own encryption, so other systems need changes.
+- Python 3.13.
+- English. The speech models are English only, and the weather is in Fahrenheit and miles an hour.
+- An NVIDIA card with 16 GB of memory for the model this project uses. The speech models run on the processor.
+
+## Setting it up
+
+In PowerShell, from this folder:
+
+1. Install the Python packages:
+
+   ```powershell
+   py -3.13 -m venv voice\.venv
+   voice\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+   ```
+
+   `requirements-lock.txt` has the exact version of every package this was tested with. `requirements.txt` lists only the
+   ones used directly.
+
+2. Download the models (about 17 GB):
+
+   ```powershell
+   voice\.venv\Scripts\python.exe download_models.py
+   ```
+
+3. Download a Windows CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), with its CUDA files (tested with build
+   13733), and unpack both into a folder here called `llama.cpp`, so that `llama.cpp\llama-server.exe` exists.
+
+4. Make a key for the model server. It stays on your PC:
+
+   ```powershell
+   [guid]::NewGuid().ToString("N") | Out-File -Encoding ascii api-key.txt
+   ```
+
+5. Copy `settings.example.json` to `settings.json` and fill in what you use (see below).
+
+6. Start `Start Muse Glimmer.cmd`, wait until it says it is listening, then start `voice\Start Voice.cmd`. The page opens
+   at http://localhost:8090.
+
+### settings.json
+
+| Setting | What it is for |
+|---|---|
+| `latitude`, `longitude`, `city` | Weather and local business lookup. Rounded to about a kilometre before anything is sent |
+| `hue_one_room` | If all your Hue lights are in one room, its name in the Hue app, so they act as one. Otherwise leave it empty |
+| `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
+| `tuya_client_id`, `tuya_schema` | Your own Tuya app details, for `Connect Fans.cmd` |
+
+### Connecting things
+
+- **Hue:** `voice\.venv\Scripts\python.exe agent\hue.py pair <address of the bridge>`, then press the button on the bridge.
+- **Kasa:** found by themselves on `device_network`. This uses the older local protocol (TCP 9999), which not every Kasa
+  device has.
+- **Tuya fans:** add them to the Smart Life app, then run `Connect Fans.cmd`. It needs a client ID and schema that Tuya
+  accepts for this kind of QR sign-in. None is included.
+- **Web search:** put a [Tavily](https://tavily.com) key in `tavily-key.txt`.
+- **Gmail and Calendar:** run `Connect Google.cmd` and follow its steps. **Neither the sign-in nor reading
+  real email and events has been tested with a real account**, so expect that something may need fixing.
+- **Echo Dot:** set the Dot up with [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) in Wyoming mode, choose
+  "Hey Jarvis" as its wake word, then create `voice\echo.json` with `{"host": "<address of the Dot>"}`.
+  - **Which Echo:** the **Echo Dot 2nd gen (2016)** is the easiest Dot to set up: a micro-USB cable, with no soldering and
+    no opening the case. It is also the only one tried with this assistant. echo-dot-assist lists these as working too:
+    - No soldering: Echo Show 5 and Echo Show 8 (1st and 2nd gen), and Echo Input (it has no speaker of its own)
+    - Needs opening the case: Echo Dot 3rd gen (2018) and Echo 2nd gen (2017)
+
+    Check its [list of supported Echos](https://github.com/Gamer92000/echo-dot-assist#supported-echos) for the exact model
+    and firmware before you buy or unlock one. Setting up wipes the Echo, and a failed unlock can leave it unusable.
+    Only unlock an Echo you own, and check that it is allowed where you live. This project has no unlocking tools in it.
+  - **Listening again after a reply** needs a small change to echo-dot-assist that isn't in the official version. See
+    [Follow-up listening](#follow-up-listening). Without it, everything else works.
+  - **Security:** the link to the Dot has no password or encryption, so keep both on a network you trust and give the Dot
+    a fixed address in your router.
+
+## Privacy
+
+The sound of your voice is not saved, but the text of conversations is. The web page listens to everyone in the room while
+it is open and not muted, so let people know.
+
+Keys, sign-ins, `settings.json` and saved conversations stay in files that `.gitignore` leaves out. Check that before you
+share a copy.
+
+The voice web page opens only on the PC that runs the assistant. Other devices on your network can't reach it. The same
+goes for the model server, unless you start it with `start-server.ps1 -Network`, which lets other devices that have the
+key use it.
+
+The Hue key, the fans' keys and the Google sign-in are encrypted for your Windows account. `api-key.txt`, `tavily-key.txt`,
+the file you download from Google and the saved conversations in `agent/data/` are not encrypted.
+
+`agent/data/quick.jsonl` is a log of recent requests: the time, whether the rules or the model answered, and how long it
+took. It keeps your words only for requests that seem to be about devices or timers. It is there to help improve the rules, and you can delete it.
+
+## Tests
+
+From `voice`, with the environment's Python. They use made-up devices, so nothing real is switched.
+
+```
+tests/test_tts.py            run first: makes the spoken clips the others use
+tests/test_quick.py          the rules
+tests/test_tools.py          the tools; add "model" to test the model's choices
+tests/test_live.py           pronunciation
+tests/test_listen.py         speech recognition and end of turn
+tests/test_echo.py talking   also: trouble, followup, alerts
+tests/test_server.py         the web page's connection
+```
+
+`test_tools.py model`, `test_echo.py` and `test_server.py` need the model server running.
+
+## About this project
+
+This is a personal hobby project, built with Claude Code. I'm sharing it as it is, in case it's useful or gives you ideas.
+There is no support or warranty, and it isn't connected to my employer.
+
+## Credits and licences
+
+By Thomas Rindfuss. This project's own code is under the [MIT licence](LICENSE).
+
+None of the things below are included here. They are downloaded or used separately, and each has its own licence.
+
+**Data**
+
+- Weather data by [Open-Meteo.com](https://open-meteo.com/), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+  Its free service is for non-commercial use only. Its town search uses [GeoNames](https://www.geonames.org/).
+- Local businesses: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under the Open Database License,
+  through the public [Overpass API](https://overpass-api.de/).
+
+If you show or publish this data yourself, keep these credits with it.
+
+**Models**
+
+| Model | By | Licence |
+|---|---|---|
+| [Muse Glimmer 1.5 30B](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF) | Meta, made smaller by Unsloth | Apache 2.0 |
+| [Parakeet Unified EN 0.6B](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf) | NVIDIA, converted by handy-computer | NVIDIA Open Model License |
+| [Pocket TTS](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) | Kyutai | CC BY 4.0 |
+| ["alba" voice](https://huggingface.co/kyutai/tts-voices) | Voice acted by Alba MacKenna | CC BY 4.0 |
+| [Smart Turn v3](https://huggingface.co/pipecat-ai/smart-turn-v3) | Pipecat | BSD 2-Clause |
+| [Silero VAD](https://github.com/snakers4/silero-vad) | Silero | MIT |
+
+**Software**
+
+- [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) by Gamer92000, which makes the Echo Dot part possible.
+  Getting into the Echo relies on the unlocking work of [R0rt1z2](https://github.com/R0rt1z2).
+- [Strands Agents](https://github.com/strands-agents), [llama.cpp](https://github.com/ggml-org/llama.cpp),
+  [transcribe.cpp](https://pypi.org/project/transcribe-cpp/), [tinytuya](https://github.com/jasonacox/tinytuya) and Tuya's
+  device sharing SDK. `requirements.txt` lists the other packages.
+
+Product names belong to their owners. Not affiliated with or endorsed by Amazon or any other company named here.

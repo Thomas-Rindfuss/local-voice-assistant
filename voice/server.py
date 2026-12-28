@@ -1,0 +1,481 @@
+"""Hands-free voice page for the home agent. Reachable from this PC only.
+
+    python server.py          start the server
+    python server.py --open   start it and open the page
+
+Browser microphone -> speech detection -> Parakeet -> Strands agent -> Pocket TTS -> browser
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import struct
+import sys
+import threading
+import time
+import webbrowser
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "agent"))
+
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import home_agent
+from home_agent import build_agent
+from alerts import Alerts
+from echo import EchoLink, load_settings
+from quick import Quick, as_messages, close_off
+from speech import (
+    CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, RATE, WINDOW,
+    Announcements, SentenceSplitter, SpeechDetector, Transcriber, TurnDetector, Voice, speakable,
+)
+
+PORT = 8090
+ORIGINS = {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"}
+log = logging.getLogger("voice")
+
+VOICE_PROMPT = """
+Your replies are spoken aloud, so use plain spoken words with no symbols, lists or formatting.
+You cannot check the weather, the news, the current time or anything else live unless a tool
+gives it to you. Answer well-known facts yourself, and use
+find_places for opening hours and nearby places, and web_search for news, scores and other things that change.
+If no tool can help,
+say you can't check that, and never guess or make up an answer.
+Don't announce that you're about to check or use a tool: use it, then give the answer.
+The weather tool gives a SAY THIS sentence and FACTS. For a general weather question, say the
+sentence as it is. For a specific one, like whether to take an umbrella, answer it briefly from the FACTS.
+Never say the words SAY THIS or FACTS.
+What you receive is transcribed speech and may contain mistakes. If a request for a device
+doesn't make sense, ask instead of acting."""
+
+
+class Engines:
+    """Models shared by the whole server, loaded once."""
+
+    def __init__(self, session="voice"):
+        self.turn = TurnDetector()
+        self.transcriber = Transcriber()
+        self.voice = Voice()
+        self.listen_pool = ThreadPoolExecutor(1)  # speech to text: one job at a time
+        self.speak_pool = ThreadPoolExecutor(1)  # text to speech: one job at a time
+        self.agent_lock = asyncio.Lock()  # the page and the Echo share one agent
+        self.agent = build_agent(
+            session,
+            extra_prompt=VOICE_PROMPT,
+            callback_handler=None,
+            # No hidden thinking: it adds seconds of silence before each spoken reply.
+            params={"extra_body": {"thinking_budget_tokens": 0}},
+        )
+        self.quick = None if os.environ.get("MUSE_QUICK") == "0" else Quick(home_agent.DATA, self.transcriber.favour)
+        if self.quick:
+            self.quick.keep_fresh()
+        # First use is slow, so do it now.
+        self.transcriber(np.zeros(RATE, np.float32))
+        self.turn(np.zeros(RATE, np.float32))
+        for _ in self.voice.stream("Ready.", threading.Event()):
+            pass
+
+    def transcribe(self, audio):
+        return asyncio.get_running_loop().run_in_executor(self.listen_pool, self.transcriber, audio)
+
+    async def ask(self, text, stop, wake_word=False):
+        """Answer a request, by rule if it is a simple command and otherwise with the model. Yields the agent's events.
+
+        The caller holds agent_lock. Without the wake word (a follow-up, or the page), "gym lights off" may be the TV.
+        """
+        began, quick = time.perf_counter(), self.quick
+        plan = quick.plan(text, short=wake_word) if quick else None
+        if plan is None:
+            calls, reply = {}, ""
+            if quick:
+                quick.begin()
+            async for event in self.agent.stream_async(text, cancel_signal=stop):
+                reply += event.get("data", "")
+                for part in event.get("message", {}).get("content", []):
+                    if use := part.get("toolUse"):
+                        calls[use["toolUseId"]] = [use["name"], use["input"], ""]
+                    elif (done := part.get("toolResult")) and done["toolUseId"] in calls:
+                        calls[done["toolUseId"]][2] = " ".join(c.get("text", "") for c in done["content"])
+                yield event
+            if quick:
+                quick.used_by_model(list(calls.values()), reply)
+                quick.note(text, "model", [c[0] for c in calls.values()], time.perf_counter() - began)
+            return
+        if stop.is_set():
+            return
+        # From here on it is finished whatever happens, and never handed to the model, which might do it twice.
+        calls, reply = await asyncio.to_thread(quick.run, plan)
+        messages = as_messages(text, calls, reply)
+        self.agent.messages.extend(close_off(self.agent.messages) + messages)
+        for part in messages[1]["content"]:
+            yield {"event": {"contentBlockStart": {"start": {"toolUse": part["toolUse"]}}}}
+        yield {"data": reply + " "}  # the space lets the sentence be spoken at once
+        quick.note(text, "rule", [c[0] for c in calls], time.perf_counter() - began)
+        try:
+            self.agent.conversation_manager.apply_management(self.agent)
+            await self.agent._session_manager.save_snapshot(self.agent, is_latest=True)
+        except Exception:
+            log.exception("the conversation couldn't be saved")
+
+    async def say(self, text, stop):
+        """Yield the spoken audio for one sentence as it is made."""
+        loop, chunks = asyncio.get_running_loop(), asyncio.Queue()
+
+        def work():
+            try:
+                for audio in self.voice.stream(text, stop):
+                    loop.call_soon_threadsafe(chunks.put_nowait, audio)
+            except Exception:
+                log.exception("speech failed")
+            finally:
+                loop.call_soon_threadsafe(chunks.put_nowait, None)
+
+        loop.run_in_executor(self.speak_pool, work)
+        while (audio := await chunks.get()) is not None:
+            yield audio
+
+
+async def one(audio):
+    yield audio
+
+
+class Conversation:
+    """One browser connection."""
+
+    def __init__(self, ws: WebSocket, engines: Engines):
+        self.ws, self.engines = ws, engines
+        self.detector = SpeechDetector()
+        self.send_lock = asyncio.Lock()
+        self.pause, self.push_to_talk, self.talking = "normal", False, False
+        self.turn_id, self.stop, self.reply = 0, threading.Event(), None
+        self.playing = False  # the browser still has audio to play
+        self.requests = 0  # how many times someone has started talking to it
+        self.partial = None
+        self.leftover = np.zeros(0, np.float32)
+        self.before = deque(maxlen=20)  # audio just before speech was detected
+        self.reset_listening()
+
+    def reset_listening(self):
+        self.speech, self.in_speech = [], False
+        self.silence, self.finished = 0, None
+        self.recent = deque(maxlen=10)
+
+    @property
+    def busy(self):
+        return self.playing or (self.reply is not None and not self.reply.done())
+
+    async def send(self, **message):
+        async with self.send_lock:
+            await self.ws.send_text(json.dumps(message))
+
+    async def send_audio(self, turn, audio):
+        async with self.send_lock:
+            await self.ws.send_bytes(struct.pack("<I", turn) + audio)
+
+    # ---- listening ----
+
+    async def on_audio(self, data):
+        samples = np.frombuffer(data, "<i2").astype(np.float32) / 32768
+        self.leftover = np.concatenate([self.leftover, samples])
+        while len(self.leftover) >= WINDOW:
+            window, self.leftover = self.leftover[:WINDOW], self.leftover[WINDOW:]
+            await self.on_window(window)
+
+    async def on_window(self, window):
+        chance = self.detector(window)
+        if self.push_to_talk:
+            if self.talking:
+                self.speech.append(window)
+                self.show_partial()
+                if len(self.speech) * MS >= MAX_SPEECH_MS:
+                    self.talking = False
+                    await self.finish_speech()
+            return
+
+        if not self.in_speech:
+            self.before.append(window)
+            # While it is replying, ask for longer and clearer speech, so that a cough
+            # or an echo of its own voice doesn't interrupt it.
+            limit, needed = (0.7, 8) if self.busy else (0.5, 3)
+            self.recent.append(chance > limit)
+            if sum(list(self.recent)[-(needed + 2):]) >= needed:
+                if self.busy:
+                    await self.interrupt()
+                self.in_speech, self.speech, self.silence = True, list(self.before), 0
+                await self.send(type="state", state="hearing")
+            return
+
+        self.speech.append(window)
+        if chance > 0.35:
+            self.silence, self.finished = 0, None
+        else:
+            self.silence += MS
+        if self.finished is None and self.silence >= CHECK_MS:
+            self.finished = self.engines.turn(np.concatenate(self.speech)) > 0.5
+        done, unfinished = PAUSES[self.pause]
+        if self.silence >= (done if self.finished else unfinished) or len(self.speech) * MS >= MAX_SPEECH_MS:
+            await self.finish_speech()
+        elif self.silence == 0:
+            self.show_partial()
+
+    def show_partial(self):
+        """Show the words so far, about every 0.6 seconds."""
+        if len(self.speech) % 20 or len(self.speech) * MS > 15_000:
+            return
+        if self.partial and not self.partial.done():
+            return
+        speech = self.speech
+
+        async def run():
+            text = await self.engines.transcribe(np.concatenate(speech))
+            if text and speech is self.speech:  # still the same sentence
+                await self.send(type="partial", text=text)
+
+        self.partial = asyncio.create_task(run())
+
+    async def finish_speech(self):
+        # Count the reply time from when the talking stopped, including the pause after it.
+        speech, ended = self.speech, time.perf_counter() - self.silence / 1000
+        self.reset_listening()
+        self.before.clear()
+        text = await self.engines.transcribe(np.concatenate(speech)) if len(speech) >= 5 else ""
+        if any(c.isalnum() for c in text):
+            await self.start_reply(text, ended)
+        else:
+            await self.send(type="partial", text="")
+            await self.send(type="state", state="listening")
+
+    # ---- replying ----
+
+    @property
+    def occupied(self):
+        return self.busy or self.in_speech
+
+    async def announce(self, text, sound):
+        """Say a timer or reminder. True if someone stopped it, False if it played out, None if it wasn't said."""
+        if self.occupied:
+            return None
+        self.turn_id, self.stop, sentences = self.turn_id + 1, threading.Event(), asyncio.Queue()
+        turn, stop = self.turn_id, self.stop
+        for sentence in (sound, text, None):
+            sentences.put_nowait(sentence)
+        try:
+            await self.send(type="reply", turn=turn, text=text)
+            self.reply = asyncio.create_task(self.speak(sentences, turn, stop, None))
+            await self.reply
+            if not stop.is_set():
+                await self.send(type="reply_end", turn=turn)
+        except (WebSocketDisconnect, RuntimeError):
+            return None
+        while self.playing and not stop.is_set() and self.still_open():
+            await asyncio.sleep(0.1)
+        return stop.is_set()
+
+    def still_open(self):
+        return app.state.current is self  # the page is still open
+
+    async def interrupt(self):
+        self.stop.set()
+        self.playing = False
+        await self.send(type="interrupt")
+
+    async def start_reply(self, text, ended=None):
+        if self.busy:
+            await self.interrupt()
+        self.requests += 1
+        previous, self.turn_id, self.stop = self.reply, self.turn_id + 1, threading.Event()
+        await self.send(type="you", text=text)
+        await self.send(type="state", state="thinking")
+        self.reply = asyncio.create_task(
+            self.run_reply(previous, self.turn_id, self.stop, text, ended or time.perf_counter())
+        )
+
+    async def run_reply(self, previous, turn, stop, text, ended):
+        if previous:
+            await asyncio.wait([previous])  # the agent handles one request at a time
+        sentences, splitter, announcements = asyncio.Queue(), SentenceSplitter(), Announcements()
+
+        def say(found):
+            for sentence in found:
+                for kept in announcements.add(sentence):
+                    sentences.put_nowait(kept)
+
+        speaker = asyncio.create_task(self.speak(sentences, turn, stop, ended))
+        try:
+            async with self.engines.agent_lock:
+                async for event in self.engines.ask(text, stop):
+                    if stop.is_set():
+                        continue  # let the agent wind down cleanly
+                    if "data" in event:
+                        await self.send(type="reply", turn=turn, text=event["data"])
+                        say(splitter.add(event["data"]))
+                    start = event.get("event", {}).get("contentBlockStart", {}).get("start", {})
+                    if tool := start.get("toolUse"):
+                        say(splitter.flush())
+                        announcements.tool_started()
+                        await self.send(type="tool", turn=turn, name=tool["name"])
+            say(splitter.flush())
+            for sentence in announcements.flush():
+                sentences.put_nowait(sentence)
+        except WebSocketDisconnect:
+            stop.set()
+        except Exception:
+            log.exception("reply failed")
+            if not stop.is_set():
+                await self.send(
+                    type="error",
+                    text="Muse Glimmer didn't answer. Check that it's running (Start Muse Glimmer.cmd).",
+                )
+        finally:
+            sentences.put_nowait(None)
+            await speaker
+        if not stop.is_set():
+            await self.send(type="reply_end", turn=turn)
+
+    async def speak(self, sentences, turn, stop, ended):
+        first = True
+        while (sentence := await sentences.get()) is not None:
+            ready_made = isinstance(sentence, bytes)  # a sound, not words
+            text = sentence if ready_made else speakable(sentence)
+            if not text or stop.is_set():
+                continue
+            async for audio in one(text) if ready_made else self.engines.say(text, stop):
+                if stop.is_set():
+                    continue
+                if first:
+                    first, self.playing = False, True
+                    await self.send(type="state", state="speaking")
+                    if ended:
+                        await self.send(type="timing", ms=round((time.perf_counter() - ended) * 1000))
+                try:
+                    await self.send_audio(turn, audio)
+                except (WebSocketDisconnect, RuntimeError):
+                    stop.set()
+
+    # ---- messages from the page ----
+
+    async def on_message(self, message):
+        kind = message.get("type")
+        if kind == "played" and message.get("turn") == self.turn_id:
+            self.playing = False
+            if not self.in_speech:
+                self.recent.clear()
+                await self.send(type="state", state="listening")
+        elif kind == "text" and str(message.get("text", "")).strip():
+            self.reset_listening()
+            await self.start_reply(str(message["text"]).strip()[:4000])
+        elif kind == "stop":
+            await self.interrupt()
+            await self.send(type="state", state="listening")
+        elif kind == "mute":
+            self.reset_listening()
+            self.before.clear()
+            self.detector.reset()
+        elif kind == "settings":
+            if message.get("pause") in PAUSES:
+                self.pause = message["pause"]
+            self.push_to_talk = bool(message.get("push_to_talk"))
+            self.talking = False
+            self.reset_listening()
+        elif kind == "talk" and self.push_to_talk:
+            if message.get("down") and not self.talking:
+                if self.busy:
+                    await self.interrupt()
+                self.reset_listening()
+                self.talking = True
+                await self.send(type="state", state="hearing")
+            elif not message.get("down") and self.talking:
+                self.talking = False
+                await self.finish_speech()
+
+    async def close(self):
+        self.stop.set()
+        tasks = [t for t in (self.reply, self.partial) if t]
+        if tasks:
+            await asyncio.wait(tasks, timeout=10)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    print("Loading the speech models...", flush=True)
+    app.state.engines = await asyncio.to_thread(Engines)
+    app.state.current = None
+    echo = link = None
+    if settings := load_settings():
+        print(f"Connecting to the Echo at {settings['host']}...", flush=True)
+        link = EchoLink(app.state.engines, **settings)
+        echo = asyncio.create_task(link.run())
+    alerts = asyncio.create_task(
+        Alerts(app.state.engines.voice.rate, link, lambda: app.state.current, app.state.engines.quick).run()
+    )
+    print(f"Ready: http://localhost:{PORT}  (close this window to stop)", flush=True)
+    if app.state.open_page:
+        webbrowser.open(f"http://127.0.0.1:{PORT}")  # quicker than localhost on Windows
+    yield
+    running = [t for t in (alerts, echo) if t]
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.state.open_page = False
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+
+@app.get("/")
+async def page():
+    return FileResponse(HERE / "page.html", headers={"Cache-Control": "no-store"})
+
+
+@app.websocket("/ws")
+async def talk(ws: WebSocket):
+    # Any website could try to connect to a server on this PC, so accept only our own page.
+    if ws.headers.get("origin") not in ORIGINS:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    previous = app.state.current
+    if previous:  # one page at a time: the newest wins
+        try:
+            await previous.send(type="replaced")
+            await previous.ws.close()
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+        await previous.close()
+    conversation = app.state.current = Conversation(ws, app.state.engines)
+    await conversation.send(type="hello", rate=app.state.engines.voice.rate)
+    await conversation.send(type="state", state="listening")
+    try:
+        while True:
+            message = await ws.receive()
+            if message["type"] == "websocket.disconnect":
+                break
+            if message.get("bytes"):
+                await conversation.on_audio(message["bytes"])
+            elif message.get("text"):
+                await conversation.on_message(json.loads(message["text"]))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        await conversation.close()
+        if app.state.current is conversation:
+            app.state.current = None
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--open", action="store_true", help="open the page when ready")
+    app.state.open_page = parser.parse_args().open
+    logging.basicConfig(level=logging.WARNING)
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

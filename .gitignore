@@ -1,0 +1,23 @@
+# Private: keys, sign-ins, saved conversations and memories
+*-key.txt
+*.key
+*.bin
+.env
+agent/data/
+agent/google/
+settings.json
+voice/echo.json
+
+# Large or downloaded
+/models/
+/llama.cpp/
+/downloads/
+voice/models/
+voice/voices/
+.venv/
+
+# Made while running
+__pycache__/
+*.log
+voice/samples/
+voice/tests/phrases/

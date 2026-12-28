@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 372" width="960" height="372" role="img" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"><title>How the parts fit together</title><defs><marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#59636e"/></marker><marker id="code" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0f7b6c"/></marker><marker id="model" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#8250df"/></marker></defs>
+<rect x="10" y="62" width="150" height="268" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="85" y="90" font-size="15" fill="#1f2328" text-anchor="middle" font-weight="600">Echo Dot</text>
+<circle cx="85" cy="150" r="36" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/><circle cx="85" cy="150" r="29" fill="none" stroke="#0969da" stroke-width="5"/>
+<text x="85" y="217" font-size="13" fill="#1f2328" text-anchor="middle">Wake word</text>
+<text x="85" y="236" font-size="13" fill="#1f2328" text-anchor="middle">Microphones</text>
+<text x="85" y="255" font-size="13" fill="#1f2328" text-anchor="middle">Speaker</text>
+<text x="85" y="292" font-size="12" fill="#59636e" text-anchor="middle">or a web page</text>
+<text x="85" y="308" font-size="12" fill="#59636e" text-anchor="middle">on the PC</text>
+<rect x="200" y="10" width="560" height="352" rx="14" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="218" y="36" font-size="13" fill="#59636e" text-anchor="start" font-weight="600">Your PC</text>
+<rect x="220" y="62" width="150" height="118" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="295.0" y="99.0" font-size="15" fill="#1f2328" text-anchor="middle" font-weight="600">Listen</text>
+<text x="295.0" y="120.0" font-size="12.5" fill="#59636e" text-anchor="middle">Is someone talking?</text>
+<text x="295.0" y="138.0" font-size="12.5" fill="#59636e" text-anchor="middle">Have they finished?</text>
+<text x="295.0" y="156.0" font-size="12.5" fill="#59636e" text-anchor="middle">Speech to text</text>
+<rect x="420" y="62" width="140" height="118" rx="10" fill="#e3f5f1" stroke="#0f7b6c" stroke-width="1.5"/>
+<text x="490.0" y="99.0" font-size="15" fill="#0f7b6c" text-anchor="middle" font-weight="600">Rules</text>
+<text x="490.0" y="120.0" font-size="12.5" fill="#59636e" text-anchor="middle">Plain code.</text>
+<text x="490.0" y="138.0" font-size="12.5" fill="#59636e" text-anchor="middle">Certain what</text>
+<text x="490.0" y="156.0" font-size="12.5" fill="#59636e" text-anchor="middle">you meant?</text>
+<rect x="420" y="232" width="140" height="98" rx="10" fill="#f3ecff" stroke="#8250df" stroke-width="1.5"/>
+<text x="490.0" y="268.0" font-size="15" fill="#8250df" text-anchor="middle" font-weight="600">Strands agent</text>
+<text x="490.0" y="289.0" font-size="12.5" fill="#59636e" text-anchor="middle">Muse Glimmer 1.5</text>
+<text x="490.0" y="307.0" font-size="12.5" fill="#59636e" text-anchor="middle">in llama.cpp</text>
+<rect x="220" y="232" width="150" height="98" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="295.0" y="268.0" font-size="15" fill="#1f2328" text-anchor="middle" font-weight="600">Speak</text>
+<text x="295.0" y="289.0" font-size="12.5" fill="#59636e" text-anchor="middle">Text to speech,</text>
+<text x="295.0" y="307.0" font-size="12.5" fill="#59636e" text-anchor="middle">sentence by sentence</text>
+<rect x="652" y="62" width="92" height="268" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="698.0" y="174.0" font-size="15" fill="#1f2328" text-anchor="middle" font-weight="600">Tools</text>
+<text x="698.0" y="195.0" font-size="12.5" fill="#59636e" text-anchor="middle">Switch,</text>
+<text x="698.0" y="213.0" font-size="12.5" fill="#59636e" text-anchor="middle">look up,</text>
+<text x="698.0" y="231.0" font-size="12.5" fill="#59636e" text-anchor="middle">remember</text>
+<path d="M160 121 L218 121" fill="none" stroke="#59636e" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M370 121 L418 121" fill="none" stroke="#59636e" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M560 121 L650 121" fill="none" stroke="#0f7b6c" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#code)"/>
+<text x="604" y="112" font-size="13" fill="#0f7b6c" text-anchor="middle" font-weight="600">yes</text>
+<path d="M510 180 L510 230" fill="none" stroke="#8250df" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#model)"/>
+<text x="526" y="210" font-size="13" fill="#8250df" text-anchor="middle" font-weight="600">no</text>
+<path d="M450 180 L450 206 L295 206 L295 230" fill="none" stroke="#0f7b6c" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#code)"/>
+<path d="M420 281 L372 281" fill="none" stroke="#8250df" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#model)"/>
+<path d="M560 281 L650 281" fill="none" stroke="#8250df" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#model)" marker-start="url(#model)"/>
+<rect x="578" y="267" width="54" height="28" rx="14" fill="#ffffff" stroke="#8250df" stroke-width="1.5"/>
+<text x="605" y="286" font-size="12" fill="#8250df" text-anchor="middle" font-weight="600">Guard</text>
+<path d="M220 281 L162 281" fill="none" stroke="#59636e" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="806" y="62" width="144" height="118" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="878.0" y="99.0" font-size="15" fill="#1f2328" text-anchor="middle" font-weight="600">At home</text>
+<text x="878.0" y="120.0" font-size="12.5" fill="#59636e" text-anchor="middle">Lights and plugs</text>
+<text x="878.0" y="138.0" font-size="12.5" fill="#59636e" text-anchor="middle">Ceiling fans</text>
+<text x="878.0" y="156.0" font-size="12.5" fill="#59636e" text-anchor="middle">Timers</text>
+<rect x="806" y="212" width="144" height="118" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="878.0" y="249.0" font-size="15" fill="#1f2328" text-anchor="middle" font-weight="600">Internet</text>
+<text x="878.0" y="270.0" font-size="12.5" fill="#59636e" text-anchor="middle">Weather, web search</text>
+<text x="878.0" y="288.0" font-size="12.5" fill="#59636e" text-anchor="middle">Local businesses</text>
+<text x="878.0" y="306.0" font-size="12.5" fill="#59636e" text-anchor="middle">Gmail, Calendar</text>
+<path d="M744 121 L804 121" fill="none" stroke="#59636e" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+<path d="M744 271 L804 271" fill="none" stroke="#59636e" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+</svg>

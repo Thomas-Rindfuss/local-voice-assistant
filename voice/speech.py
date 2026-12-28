@@ -1,0 +1,196 @@
+"""Local speech models. Everything here runs on the processor, not the GPU."""
+
+import os
+import re
+import threading
+from pathlib import Path
+
+MODELS = Path(__file__).resolve().parent / "models"
+os.environ.setdefault("HF_HOME", str(MODELS / "hf"))
+os.environ.setdefault("HF_HUB_OFFLINE", "1")  # models are already downloaded
+
+import numpy as np
+import onnxruntime as ort
+import silero_vad
+import transcribe_cpp
+from pocket_tts import TTSModel
+from transformers import WhisperFeatureExtractor
+
+RATE = 16000  # microphone sample rate
+WINDOW = 512  # samples per speech-detector step (32 ms)
+MS = 32  # the same step in milliseconds
+
+# How long a silence ends your turn: (you sounded finished, you sounded unfinished)
+PAUSES = {"quick": (400, 1000), "normal": (640, 1500), "patient": (1000, 2400)}
+CHECK_MS = 320  # silence before asking the turn detector
+MAX_SPEECH_MS = 30_000
+
+
+def _onnx(path, threads=1):
+    options = ort.SessionOptions()
+    options.inter_op_num_threads = 1
+    options.intra_op_num_threads = threads
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+class SpeechDetector:
+    """Silero: how likely is it that this 32 ms window contains speech?"""
+
+    def __init__(self):
+        self._net = _onnx(Path(silero_vad.__file__).parent / "data" / "silero_vad.onnx")
+        self.reset()
+
+    def reset(self):
+        self._state = np.zeros((2, 1, 128), np.float32)
+        self._context = np.zeros(64, np.float32)
+
+    def __call__(self, window):
+        x = np.concatenate([self._context, window])[None]
+        out, self._state = self._net.run(
+            None, {"input": x, "state": self._state, "sr": np.array(RATE, np.int64)}
+        )
+        self._context = window[-64:]
+        return float(out[0][0])
+
+
+class TurnDetector:
+    """Smart Turn: does the speaker sound finished?"""
+
+    def __init__(self):
+        self._net = _onnx(MODELS / "smart-turn-v3.2-cpu.onnx", threads=2)
+        self._features = WhisperFeatureExtractor(chunk_length=8)
+
+    def __call__(self, audio):
+        size = 8 * RATE
+        audio = audio[-size:]
+        audio = np.pad(audio, (size - len(audio), 0))  # silence first, speech last
+        features = self._features(
+            audio, sampling_rate=RATE, return_tensors="np", padding="max_length",
+            max_length=size, truncation=True, do_normalize=True,
+        ).input_features
+        return float(self._net.run(None, {"input_features": features.astype(np.float32)})[0][0].item())
+
+
+class Transcriber:
+    """Parakeet: speech to text. Use from one thread at a time."""
+
+    def __init__(self):
+        self._model = transcribe_cpp.Model(
+            str(MODELS / "parakeet-unified-en-0.6b-Q8_0.gguf"), backend="cpu"
+        )
+        self._session = self._model.session()
+        self._names = []
+
+    def favour(self, names):
+        """Words to prefer when it hears something close to them: the names of the home's devices."""
+        self._names = list(names) if self._model.supports("vocabulary") else []
+
+    def __call__(self, audio):
+        return self._session.run(audio, vocabulary=self._names or None).text.strip()
+
+
+class Voice:
+    """Pocket TTS: text to speech, streamed. Use from one thread at a time."""
+
+    def __init__(self, name="alba"):
+        self._model = TTSModel.load_model(language="english")
+        self._voice = self._model.get_state_for_audio_prompt(name)
+        self.rate = self._model.sample_rate
+
+    def stream(self, text, stop: threading.Event):
+        """Yield 16-bit audio chunks until finished or stopped."""
+        for chunk in self._model.generate_audio_stream(self._voice, text, stop=stop):
+            if stop.is_set():
+                return
+            yield (np.clip(chunk.numpy(), -1, 1) * 32767).astype("<i2").tobytes()
+
+
+# "live" as in "not offline" rhymes with "five", but the voice says it as in "I live here".
+# "lyve" makes it say the right one. Only where the words around it show that meaning.
+_LIVE = re.compile(
+    r"""(?P<before>\b(?:is|are|was|were|be|been|being|go|goes|going|gone|went|stay|stays|as|or|not|now|already|currently
+          |fully|back|again|a|the|its|our|your|their|any|broadcast|aired|airing|performed|recorded|stream|streams
+          |streamed|streaming)\s+|['’](?:s|m|re)\s+)live\b
+      |\blive(?=[ -](?:music|stream|show|data|update|feed|video|audio|event|broadcast|coverage|score|traffic|weather
+          |radar|wire|concert|performance|chat|camera|view|tv|television|sport|version|demo|album|recording|session
+          |audience|game|status|information|info|result|system|server|connection|link|site|website|action|news|report)
+          (?:s|es|ing|ed)?\b)
+      |\blive(?=\s+(?:on\s+(?:air|tv|television|stage|youtube|twitch)|from)\b)""",
+    re.IGNORECASE | re.VERBOSE,
+)
+# "We now live in Denver" is the verb, though "now live" alone would match above.
+_LIVING = re.compile(r"\b(?:I|you|we|they|who|people)\s+(?:now|currently|already|not)\s+live$", re.IGNORECASE)
+
+
+def _say_live(text):
+    def respell(match):
+        if _LIVING.search(text[: match.end()]):
+            return match.group()
+        word = match.group()[-4:]
+        return match.group()[:-4] + ("LYVE" if word.isupper() else word[0] + "yve")
+
+    return _LIVE.sub(respell, text)
+
+
+def speakable(text):
+    """Turn written text into something that reads aloud well."""
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links: keep the label
+    text = re.sub(r"[*_`#>|]+", "", text)
+    text = re.sub(r"\s*°\s*F\b", " degrees", text)
+    text = text.replace("°", " degrees").replace("%", " percent")
+    text = _say_live(re.sub(r"\s+", " ", text).strip())
+    return text if re.search(r"\w", text) else ""
+
+
+class SentenceSplitter:
+    """Collect streamed text and hand back whole sentences as soon as they are complete."""
+
+    _END = re.compile(r"[.!?…][\"')\]]*\s+|\n+")
+
+    def __init__(self):
+        self._text = ""
+
+    def add(self, text):
+        self._text += text
+        sentences = []
+        while match := self._END.search(self._text):
+            sentences.append(self._text[: match.end()].strip())
+            self._text = self._text[match.end():]
+        return [s for s in sentences if s]
+
+    def flush(self):
+        rest, self._text = self._text.strip(), ""
+        return [rest] if rest else []
+
+
+class Announcements:
+    """Leave out "I'll check that for you."-style lines the model says just before using a tool.
+
+    Only a reply's first sentence, and only one that sounds like an announcement, is held back: dropped if a tool
+    starts next, spoken as soon as anything else follows. Every other sentence passes through at once.
+    """
+
+    _SOUNDS_LIKE = re.compile(
+        r"^(i'll|i will|let me|i'm going to|i am going to|i'm checking|checking|looking|pulling|getting|"
+        r"turning|switching|setting|starting|opening|closing|adjusting|"
+        r"one moment|just a (moment|second)|give me a (moment|second))\b", re.I)
+
+    def __init__(self):
+        self._held, self._first = [], True
+
+    def add(self, sentence):
+        if self._first:
+            self._first = False
+            if self._SOUNDS_LIKE.match(sentence.strip()):
+                self._held = [sentence]
+                return []
+            return [sentence]
+        out, self._held = self._held + [sentence], []
+        return out
+
+    def tool_started(self):
+        self._held, self._first = [], True  # the text after the tool may announce the next one
+
+    def flush(self):
+        out, self._held = self._held, []
+        return out

@@ -1,0 +1,398 @@
+"""Connects an Echo Dot running echo-dot-assist (Wyoming mode) to the voice agent.
+
+The Echo hears its wake word and streams what follows. This PC works out when you have
+finished, asks the agent and streams the spoken reply back. This side makes the connection,
+so nothing on this PC is opened to the network.
+
+To turn it on, create echo.json next to this file:  {"host": "192.168.1.30"}
+
+How the Echo behaves (from its source, src/hassmic/main.c and proto_wyoming.c):
+- It streams until it gets a transcript or an error, so every request must end with one.
+- After a transcript it waits for a reply, so there must always be audio or an error.
+- If you interrupt a reply, it goes quiet but doesn't tell us. It starts listening only when
+  that audio's audio-stop arrives. So a long reply is sent in parts, each as fast as it is
+  made and each with its own audio-stop, and the next part waits until the last has played.
+- After a reply, "continue-conversation" makes it listen again without the wake word. That is our
+  own addition to its software; an Echo without it ignores the message and simply stays quiet.
+"""
+
+import asyncio
+import json
+import logging
+import re
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+
+from speech import (
+    CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, WINDOW, Announcements, SentenceSplitter, SpeechDetector, speakable,
+)
+
+SETTINGS = Path(__file__).resolve().parent / "echo.json"
+PORT = 16700
+NO_SPEECH_MS = 7_000  # give up if nothing is said after the wake word
+NO_AUDIO_S = 4  # the microphone stream stopped mid-request, e.g. the mute button
+REPLY_S = 45  # give up if no reply has started by then
+PING_S, DEAD_S = 5, 15  # the Echo can look connected after dropping off the Wi-Fi
+MAX_HEADER, MAX_PAYLOAD = 64 * 1024, 1 << 20
+MAX_TEXT = 1500  # the Echo drops the connection if a message is over 8 KB
+NEVER_MIND = {"stop", "cancel", "never mind", "nevermind", "be quiet"}
+FOLLOW_UP_S = 5  # how long to listen again after a reply; "follow_up": 0 in echo.json turns it off
+MAX_FOLLOW_UPS = 10  # in a row, so a TV can't keep the conversation going for ever
+LEAD_IN_MS = 800  # the silence the Echo puts in front of every request
+CONVERSATION_OVER = {"thanks", "thank you", "no thanks", "no thank you", "thats all", "thats it", "im good", "goodbye", "bye"}
+SORRY = "Sorry, I can't reach the assistant right now."
+
+log = logging.getLogger("voice.echo")
+
+
+def load_settings():
+    """The Echo's address, or None if no Echo is set up."""
+    if not SETTINGS.exists():
+        return None
+    try:
+        settings = json.loads(SETTINGS.read_text(encoding="utf-8-sig"))
+        host, port = settings["host"].strip(), int(settings.get("port", PORT))
+        pause = settings.get("pause", "normal")
+        follow_up = float(settings.get("follow_up", FOLLOW_UP_S))
+        if not host or pause not in PAUSES or not 0 <= follow_up <= 30:
+            raise ValueError("host is empty, pause is unknown or follow_up isn't 0 to 30 seconds")
+        return {"host": host, "port": port, "pause": pause, "follow_up": follow_up}
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"echo.json isn't valid, so the Echo is off: {e!r}", flush=True)
+        return None
+
+
+async def read_event(reader):
+    """Read one Wyoming message: (type, data, payload)."""
+    header = json.loads(await reader.readuntil(b"\n"))
+    if not isinstance(header, dict):
+        raise ValueError("not a Wyoming message")
+    data_size, payload_size = int(header.get("data_length") or 0), int(header.get("payload_length") or 0)
+    if not 0 <= data_size <= MAX_HEADER or not 0 <= payload_size <= MAX_PAYLOAD:
+        raise ValueError("message too large")
+    data = dict(header.get("data") or {})
+    if data_size:
+        data.update(json.loads(await reader.readexactly(data_size)))
+    return header["type"], data, await reader.readexactly(payload_size) if payload_size else b""
+
+
+class EchoLink:
+    def __init__(self, engines, host, port=PORT, pause="normal", follow_up=0):
+        self.engines, self.host, self.port, self.pause = engines, host, port, pause
+        self.follow_up, self.follow_ups = follow_up, 0  # seconds, and how many in a row so far
+        self.detector = SpeechDetector()
+        self.writer, self.lock = None, asyncio.Lock()
+        self.reply, self.stop = None, threading.Event()
+        self.listening = False
+        self.requests = 0  # how many times someone has started talking to it
+        self.played = asyncio.Event()  # the Echo finished playing the last part
+
+    async def run(self):
+        """Stay connected for as long as the server runs."""
+        wait = 1
+        while True:
+            try:
+                reader, self.writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port, limit=MAX_HEADER), 5
+                )
+                print("Echo connected.", flush=True)
+                wait = 1
+                await self.serve(reader)
+            except (OSError, EOFError, asyncio.TimeoutError, asyncio.LimitOverrunError, ValueError, KeyError) as e:
+                if wait == 1:
+                    log.warning("Echo not connected (%r), trying again", e)
+            except Exception:  # whatever else goes wrong, keep the Echo working
+                log.exception("the Echo connection failed, trying again")
+            finally:
+                await self.close()
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, 15)
+
+    async def close(self):
+        self.listening = False
+        self.stop.set()
+        self.played.set()
+        if self.writer:
+            self.writer.close()
+            self.writer = None
+        if self.reply:
+            await asyncio.wait([self.reply], timeout=10)
+
+    async def send(self, kind, data=None, payload=b""):
+        writer = self.writer
+        if writer is None:
+            raise ConnectionResetError("no Echo connected")
+        body = json.dumps(data, ensure_ascii=False).encode() if data else b""
+        header = {"type": kind, "version": "1.5.4"}
+        if body:
+            header["data_length"] = len(body)
+        if payload:
+            header["payload_length"] = len(payload)
+        async with self.lock:
+            writer.write(json.dumps(header).encode() + b"\n" + body + payload)
+            await writer.drain()
+
+    async def serve(self, reader):
+        self.last_heard = time.monotonic()
+        await self.send("describe")
+        await self.send("run-satellite")
+        async with asyncio.TaskGroup() as tasks:
+            watching = tasks.create_task(self.watch())
+            try:
+                while True:
+                    kind, data, payload = await read_event(reader)
+                    self.last_heard = time.monotonic()
+                    await self.on_event(kind, data, payload)
+            except (OSError, EOFError, asyncio.LimitOverrunError, ValueError, KeyError) as e:
+                log.warning("Echo connection ended: %r", e)
+            finally:
+                watching.cancel()
+
+    async def watch(self):
+        """Notice a dead connection, and a request whose microphone stream stopped."""
+        pinged = 0
+        while True:
+            await asyncio.sleep(0.5)
+            now = time.monotonic()
+            try:
+                if now - self.last_heard > DEAD_S:
+                    raise ConnectionResetError("the Echo stopped answering")
+                if self.listening and now - self.last_audio > NO_AUDIO_S:
+                    await self.nothing_said()
+                if now - pinged > PING_S:
+                    pinged = now
+                    await self.send("ping")
+            except OSError as e:
+                log.warning("Echo connection lost: %r", e)
+                if self.writer:
+                    self.writer.transport.abort()  # ends the read in serve()
+                return
+
+    async def on_event(self, kind, data, payload):
+        if kind == "audio-chunk":
+            if self.listening:
+                await self.on_audio(payload)
+        elif kind == "run-pipeline":
+            await self.start_listening(bool(data.get("follow_up")))
+        elif kind == "played":
+            self.played.set()
+        elif kind == "ping":
+            await self.send("pong")
+
+    # ---- listening ----
+
+    async def start_listening(self, following=False):
+        self.follow_ups = self.follow_ups + 1 if following else 0
+        self.requests += 1
+        self.patience = self.follow_up * 1000 + LEAD_IN_MS if following else NO_SPEECH_MS
+        self.stop.set()  # drop the rest of the last reply
+        self.played.set()
+        self.detector.reset()
+        self.leftover = np.zeros(0, np.float32)
+        self.before, self.recent = deque(maxlen=20), deque(maxlen=5)
+        self.speech, self.in_speech = [], False
+        self.silence, self.waited, self.finished = 0, 0, None
+        self.last_audio, self.listening = time.monotonic(), True
+
+    async def nothing_said(self):
+        self.listening = False
+        await self.send("error", {"text": "Nothing was said", "code": "stt-no-text-recognized"})
+
+    async def on_audio(self, payload):
+        self.last_audio = time.monotonic()
+        samples = np.frombuffer(payload[: len(payload) // 2 * 2], "<i2").astype(np.float32) / 32768
+        self.leftover = np.concatenate([self.leftover, samples])
+        while self.listening and len(self.leftover) >= WINDOW:
+            window, self.leftover = self.leftover[:WINDOW], self.leftover[WINDOW:]
+            await self.on_window(window)
+
+    async def on_window(self, window):
+        chance = self.detector(window)
+        if not self.in_speech:
+            self.before.append(window)
+            self.recent.append(chance > 0.5)
+            self.waited += MS
+            if sum(self.recent) >= 3:
+                self.in_speech, self.speech = True, list(self.before)
+            elif self.waited >= self.patience:
+                await self.nothing_said()
+            return
+        self.speech.append(window)
+        if chance > 0.35:
+            self.silence, self.finished = 0, None
+        else:
+            self.silence += MS
+        if self.finished is None and self.silence >= CHECK_MS:
+            self.finished = self.engines.turn(np.concatenate(self.speech)) > 0.5
+        done, unfinished = PAUSES[self.pause]
+        if self.silence >= (done if self.finished else unfinished) or len(self.speech) * MS >= MAX_SPEECH_MS:
+            self.listening = False
+            await self.send("voice-stopped")  # the light ring shows it's thinking
+            previous, self.stop = self.reply, threading.Event()
+            following = self.follow_ups > 0
+            ended = time.perf_counter() - self.silence / 1000
+            self.reply = asyncio.create_task(
+                self.answer(previous, np.concatenate(self.speech), self.stop, ended, following)
+            )
+
+    # ---- timers and reminders ----
+
+    @property
+    def occupied(self):
+        return self.listening or (self.reply is not None and not self.reply.done())
+
+    async def announce(self, text, sound):
+        """Say something unasked. True if someone stopped it, False if it played out, None if it wasn't said."""
+        if self.writer is None or self.occupied:
+            return None
+        writer, self.stop, sentences = self.writer, threading.Event(), asyncio.Queue()
+        stop = self.stop
+        for sentence in (sound, text, None):
+            sentences.put_nowait(sentence)
+        self.reply = asyncio.create_task(self.speak(sentences, stop, None))
+        played = await self.reply
+        if self.writer is not writer or not played:
+            return None  # the Echo dropped off the Wi-Fi part way
+        return stop.is_set()
+
+    # ---- replying ----
+
+    async def answer(self, previous, audio, stop, ended, following=False):
+        try:
+            if previous:
+                await asyncio.wait([previous])
+            text = await self.engines.transcribe(audio)
+            plain = re.sub(r"[^\w\s]", "", text).strip().lower()
+            if not plain or plain in NEVER_MIND or (following and plain in CONVERSATION_OVER):
+                await self.send("error", {"text": "Nothing to do", "code": "stt-no-text-recognized"})
+                return
+            await self.send("transcript", {"text": text[:MAX_TEXT]})
+            answered = await self.reply_to(text, stop, ended, following)
+            if answered and not stop.is_set() and self.follow_up and self.follow_ups < MAX_FOLLOW_UPS:
+                await self.send("continue-conversation")
+        except OSError:
+            stop.set()  # the Echo went away
+        except Exception:
+            log.exception("Echo request failed")
+            stop.set()
+            try:
+                await self.send("error", {"text": "Request failed", "code": "failed"})
+            except OSError:
+                pass
+
+    async def reply_to(self, text, stop, ended, following=False):
+        """Ask the agent and speak its reply. True if the whole reply was played."""
+        sentences, splitter, announcements = asyncio.Queue(), SentenceSplitter(), Announcements()
+
+        def say(found):
+            for sentence in found:
+                for kept in announcements.add(sentence):
+                    sentences.put_nowait(kept)
+
+        speaker = asyncio.create_task(self.speak(sentences, stop, ended))
+        failed = False
+        try:
+            async with self.engines.agent_lock:
+                async for event in self.engines.ask(text, stop, wake_word=not following):
+                    if stop.is_set():
+                        continue  # let the agent wind down cleanly
+                    if "data" in event:
+                        say(splitter.add(event["data"]))
+                    start = event.get("event", {}).get("contentBlockStart", {}).get("start", {})
+                    if start.get("toolUse"):
+                        say(splitter.flush())
+                        announcements.tool_started()
+        except Exception:
+            log.exception("reply failed")
+            failed = True
+        finally:
+            if failed:
+                sentences.put_nowait(SORRY)
+            else:
+                say(splitter.flush())
+                for sentence in announcements.flush():
+                    sentences.put_nowait(sentence)
+            sentences.put_nowait(None)
+            played = await speaker
+        return played and not failed
+
+    async def speak(self, sentences, stop, ended):
+        """Make the audio for each sentence, while send_parts() sends it. True if it was all played."""
+        ready, news = deque(), asyncio.Event()  # each entry: [audio so far, finished]
+        sender, before = asyncio.create_task(self.send_parts(ready, news, stop, ended)), []
+        while (sentence := await sentences.get()) is not None:
+            if isinstance(sentence, bytes):  # a sound to play just before the next sentence
+                before = [sentence]
+                continue
+            text = speakable(sentence)
+            if not text or stop.is_set():
+                continue
+            entry, before = [deque(before), False], []
+            ready.append(entry)
+            news.set()
+            async for audio in self.engines.say(text, stop):
+                entry[0].append(audio)
+                news.set()
+            entry[1] = True
+            news.set()
+        ready.append(None)
+        news.set()
+        return await sender
+
+    async def send_parts(self, ready, news, stop, ended):
+        sound = {"rate": self.engines.voice.rate, "width": 2, "channels": 1}
+        started, played = False, True
+
+        async def more():
+            news.clear()
+            await news.wait()
+
+        try:
+            async with asyncio.timeout(REPLY_S) as limit:
+                while True:
+                    while not ready:
+                        await more()
+                    if ready[0] is None:
+                        break
+                    size = 0
+                    # Sentences that are already made go in the same part, so there are few joins.
+                    while ready and ready[0] and (not size or ready[0][1]):
+                        chunks, _ = entry = ready[0]
+                        while chunks or not entry[1]:
+                            if not chunks:
+                                await more()
+                                continue
+                            audio = chunks.popleft()
+                            if stop.is_set():
+                                continue
+                            if not size:
+                                self.played.clear()
+                                await self.send("audio-start", sound)
+                            if not started:
+                                started = True
+                                limit.reschedule(None)
+                                if ended:
+                                    print(f"Echo reply started after {time.perf_counter() - ended:.1f} s", flush=True)
+                            size += len(audio)
+                            await self.send("audio-chunk", sound, audio)
+                        ready.popleft()
+                    if size:
+                        await self.send("audio-stop")
+                        try:
+                            await asyncio.wait_for(self.played.wait(), size / 2 / sound["rate"] + 5)
+                        except TimeoutError:
+                            played = False
+                            log.warning("the Echo didn't say it had finished playing")
+            if not started and not stop.is_set():  # nothing to say: don't leave the Echo waiting
+                await self.send("error", {"text": "No reply", "code": "no-reply"})
+            return started and played
+        except TimeoutError:
+            stop.set()
+            log.warning("no reply within %d s", REPLY_S)
+            await self.send("error", {"text": "No reply in time", "code": "timeout"})
+        except OSError:
+            stop.set()  # the Echo went away
