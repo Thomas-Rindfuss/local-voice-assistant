@@ -80,6 +80,8 @@ Run the tests from `voice`:
 After any change, run at least the first two. After changing a prompt or a tool's description, run `test_tools.py model` too. The model
 words things differently each time, so run a failed model check again before changing code.
 
+If a user would notice the change, add a line to `CHANGELOG.md` under today's date, in simple English.
+
 The diagrams in `docs/img` are made by `docs/draw.py`: change that file, not the SVGs.
 
 ## Style

@@ -206,7 +206,8 @@ Wyoming mode used here. So you don't need to pair the Echos with each other.
 **Good to know:**
 - If two people say "Hey Jarvis" to different Echos within 1.5 seconds, only one gets an answer.
 - Only the Echo that answered listens for a follow-up, and "undo that" works on the Echo you gave the command to.
-- So far the choice has been tested only with simulated Echos. Two real Dots have been connected at the same time.
+- The choice has been tested with simulated Echos, and tried briefly with two real Dots. The one time both heard the same
+  request, the nearer one answered.
 
 The code is `nearest()` in `voice/echo.py`. To add Echos, see [Connecting things](#connecting-things).
 
@@ -385,6 +386,8 @@ tests/test_server.py         the web page's connection
 
 This is a personal hobby project, built with Claude Code. I'm sharing it as it is, in case it's useful or gives you ideas.
 There is no support or warranty, and it isn't connected to my employer.
+
+[CHANGELOG.md](CHANGELOG.md) lists what has changed.
 
 ## Credits and licences
 
