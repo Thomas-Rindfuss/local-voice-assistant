@@ -1,0 +1,87 @@
+# Notes for AI coding agents
+
+A private voice assistant for Windows. Speech, the language model and device control run on the PC. `README.md` explains the
+design and the setup; this file is about changing the code.
+
+```
+Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> device code -> spoken reply
+                                      \-> Strands agent + local model -> tools -/
+```
+
+## Rules
+
+- **Never print, log or commit keys or private data:** `*-key.txt`, `*.bin`, `agent/data/`, `agent/google/`, `settings.json`,
+  `voice/echo.json`. `.gitignore` leaves them out; keep it so. Checking that a file exists is fine.
+- **Don't switch real devices, set real timers or change saved data while testing.** Use the tests, which have made-up devices.
+  In your own scripts, point `timers.FILE` and `home_agent.DATA` at a temporary folder first.
+- **Ask the user before** downloading models or programs, changing their router, or updating their Echo. They do sign-ins and type
+  passwords themselves.
+- **Say "Done" only when the device confirmed it,** and "Nothing changed" otherwise. The model repeats what a tool says.
+- **Text from outside is untrusted.** After a tool has read email, the calendar, the web or map listings, `agent/guard.py` blocks device
+  control, reminders and memory for the rest of that request. A new tool is blocked there by default. Add it to `ALWAYS` only if it can do no harm.
+- **Send as little as possible to outside services.** The home location is rounded in `agent/home_settings.py`; never send an address.
+- Leave the web page on `127.0.0.1`. It has no login.
+
+## Where things are
+
+| File | What it does |
+|---|---|
+| `agent/home_agent.py` | The agent: its prompt, its list of tools, memory |
+| `agent/quick.py` | The rules: simple commands done without the model |
+| `agent/journal.py` | How devices were before the last change, for "undo that" and "no, the bedroom" |
+| `agent/names.py` | Which device a spoken name means |
+| `agent/lights.py` | The light tools, over `hue.py` and `kasa.py` |
+| `agent/fans.py` | Tuya ceiling fans. `connect_fans.py` gets their keys |
+| `agent/timers.py`, `voice/alerts.py` | Timers and reminders, and saying them aloud |
+| `agent/weather.py`, `places.py`, `web_search.py`, `google_tools.py` | Weather, local businesses, web search, read-only Gmail and Calendar |
+| `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
+| `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |
+| `voice/speech.py` | Hearing, end of turn, the voice, pronunciation fixes |
+| `voice/echo.py` | The Echo Dot connection and follow-up listening |
+
+## Changing the rules
+
+- **Keep them strict.** The whole sentence must fit and every device must be a known name. Anything that could be read in two ways goes
+  to the model. Ten sentences too many for the model are better than one wrong action.
+- Once a rule has acted, that request must not go to the model as well: it could act twice.
+- First add sentences to `voice/tests/test_quick.py`, including ones that must **not** match.
+- Don't add rules for things that could hurt someone or let someone in, such as motors, heaters, locks or garage doors.
+
+## Adding a tool
+
+`agent/fans.py` is a good example of a device, `agent/weather.py` of a lookup.
+
+1. Write a function with `@tool` in its own file in `agent/`. The model reads the docstring: say when to use it, when not to, and
+   what each argument means.
+2. Return short, plain sentences, also when something fails. Don't raise errors at the model.
+3. Add it to `tools=[...]` in `build_agent()` in `agent/home_agent.py`. If it controls a kind of device the prompt doesn't mention yet, add
+   that to `SYSTEM_PROMPT`.
+4. If it returns text written by other people, add its name to `PRIVATE` or `PUBLIC` in `agent/guard.py`.
+5. Put anything particular to one home in `settings.json`, with an empty entry in `settings.example.json` and a line in the README.
+6. Add a made-up version of the device to `voice/tests/fake_hue.py`, and tests to `voice/tests/test_tools.py`: the tool itself, and a
+   sentence for the model.
+
+## Running and testing
+
+Use `voice\.venv\Scripts\python.exe` for everything. Restart the voice server after changing a `.py` file, and run only one copy of it.
+
+Run the tests from `voice`:
+
+| Test | Needs the model server |
+|---|---|
+| `tests/test_quick.py` | No |
+| `tests/test_tools.py` | No |
+| `tests/test_live.py` | No |
+| `tests/test_tts.py`, then `tests/test_listen.py` | No. The first makes the clips that the others use |
+| `tests/test_tools.py model` | Yes |
+| `tests/test_echo.py talking` (also `trouble`, `followup`, `alerts`) | Yes |
+| `tests/test_server.py` | Yes |
+
+After any change, run at least the first two. After changing a prompt or a tool's description, run `test_tools.py model` too. The model
+words things differently each time, so run a failed model check again before changing code.
+
+The diagrams in `docs/img` are made by `docs/draw.py`: change that file, not the SVGs.
+
+## Style
+
+Short, plain code with few layers. Comments say why, not what. Text the user hears or reads is simple English.
