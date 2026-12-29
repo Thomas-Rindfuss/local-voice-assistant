@@ -294,6 +294,8 @@ In PowerShell, from this folder:
     Check its [list of supported Echos](https://github.com/Gamer92000/echo-dot-assist#supported-echos) for the exact model
     and firmware before you buy or unlock one. Setting up wipes the Echo, and a failed unlock can leave it unusable.
     Only unlock an Echo you own, and check that it is allowed where you live. This project has no unlocking tools in it.
+  - **Turn the wake sound off:** on the Dot's settings page (`http://<address of the Dot>:28931`), go to **Voice > Wake
+    sound** and choose **Off**. Otherwise the Dot can hear its own tone and treat it as speech.
   - **Listening again after a reply** needs a small change to echo-dot-assist that isn't in the official version. See
     [Follow-up listening](#follow-up-listening). Without it, everything else works.
   - **Security:** the link to the Dot has no password or encryption, so keep both on a network you trust and give the Dot
