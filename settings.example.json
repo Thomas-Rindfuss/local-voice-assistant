@@ -6,5 +6,11 @@
   "hue_one_room": "",
   "device_network": "",
   "tuya_client_id": "",
-  "tuya_schema": ""
+  "tuya_schema": "",
+  "voices": {
+    "match": 0.4,
+    "mismatch": 0.25,
+    "same_person_seconds": 60,
+    "forget_unknown_seconds": 60
+  }
 }

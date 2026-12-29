@@ -10,7 +10,7 @@ The agent's own reply stays: it could still carry something over, so this lowers
 
 from strands.hooks import AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, HookProvider
 
-PRIVATE = {"check_email", "read_email", "get_calendar"}
+PRIVATE = {"check_email", "read_email", "get_calendar", "search_history"}  # past replies can repeat outside text
 PUBLIC = {"web_search", "find_places"}
 ALWAYS = PRIVATE | {"get_time", "get_weather", "set_timer", "list_timers"}
 REMOVED = "(Removed after that request. Use the tool again if this is needed.)"
@@ -48,5 +48,5 @@ class OutsideTextGuard(HookProvider):
         if name == "get_weather" and private and (event.tool_use.get("input") or {}).get("place"):
             allowed = False  # the place name goes to the weather service
         if not allowed:
-            event.cancel_tool = ("Not allowed in the same request as reading email, the calendar or the web. "
+            event.cancel_tool = ("Not allowed in the same request as reading email, the calendar, the web or past conversations. "
                                  "Tell the user to ask for it separately.")

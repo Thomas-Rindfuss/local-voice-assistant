@@ -30,6 +30,7 @@ jiter==0.21.0
 jmespath==1.1.0
 jsonschema-specifications==2025.9.1
 jsonschema==4.26.0
+kaldi-native-fbank==1.24.0
 kernels==0.19.3
 markdown-it-py==4.4.0
 MarkupSafe==3.0.4

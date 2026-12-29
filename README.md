@@ -13,6 +13,8 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
 - **Follow-ups:** "now set them to 20%", "and the bedroom as well", "no, the bedroom" and "undo that".
 - **Several Echos, one assistant:** put one in each room. If more than one hears you, only the one that hears you most
   clearly answers. See [how it decides](#several-echos).
+- **Voice profiles, if you want them:** it can tell who is speaking to an Echo, and give each person their own conversation
+  and memory. See [Voice profiles](#voice-profiles).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
 - Read-only Gmail and Google Calendar. **Not yet tested with a real Google account.**
@@ -42,7 +44,7 @@ not muted. You can also:
 - **See what it did:** the page shows what it heard, which tools it used, what it answered and how long the reply took.
 
 The page and the Echo Dot can be used at the same time. They share one assistant, so you can start on one and carry on with
-the other. Only one page can be open at a time. Timers are announced on the Dot if it is connected, and otherwise on the
+the other. (With [voice profiles](#voice-profiles), the page has a conversation of its own.) Only one page can be open at a time. Timers are announced on the Dot if it is connected, and otherwise on the
 page. The page is one file, `voice/page.html`, with no other libraries.
 
 ## How it works
@@ -137,6 +139,8 @@ may do this several times for one request.
     "remember that trash day is Tuesday", "my daughter is allergic to peanuts" or "I like the bedroom lights at 20% at
     night". Weeks later you can ask "what day is trash day?"
 
+  With [voice profiles](#voice-profiles), each person has their own of both, and a history that can be searched.
+
 ### The tools as examples
 
 Each tool is a plain Python function with `@tool` above it. Its description is what the model reads to decide when to use it.
@@ -187,7 +191,8 @@ works that way, for two minutes after a change. To turn follow-up listening off,
 
 ### Several Echos
 
-You can connect more than one Echo. They share one assistant, with the same devices, memory and conversation.
+You can connect more than one Echo. They share one assistant, with the same devices, memory and conversation. If
+you want a conversation for each person, add [voice profiles](#voice-profiles).
 
 **Which one answers.** When several Echos hear "Hey Jarvis" within 1.5 seconds of each other, the PC takes them to have
 heard the same person and picks one:
@@ -210,6 +215,53 @@ Wyoming mode used here. So you don't need to pair the Echos with each other.
   request, the nearer one answered.
 
 The code is `nearest()` in `voice/echo.py`. To add Echos, see [Connecting things](#connecting-things).
+
+### Voice profiles
+
+**This is optional.** Without a profile, everyone shares one conversation and one memory. As soon as there is a profile, it
+works like this for whoever speaks to an Echo:
+
+| Who is speaking | Their conversation |
+|---|---|
+| Someone with a profile | Their own, with their own long-term memory, on every Echo |
+| A voice it doesn't know, or isn't sure of | A temporary one on that Echo, never saved and forgotten 60 seconds after its last reply |
+
+Lights, fans, timers and the other tools work for everybody. Email and calendar aren't split by person: there is one Google
+account for the whole assistant.
+
+**To add yourself,** say "Hey Jarvis, set up my voice profile". It asks for your first name, then says "Say after me" with
+14 sentences, half at each of two Echos if you have two. It takes about 3 minutes, and it doesn't do what the sentences say.
+Say "stop" to cancel. To record yours again, say the same thing and give the same name.
+
+**To remove someone,** stop the voice server, then delete their folder in `agent\data\voices`. Their conversation is in
+`agent\data\session\voice-<name>`, their history in `agent\data\history`, and their long-term memory in
+`agent\data\memory\person-<name>`.
+
+**How it knows who is speaking:**
+
+1. A small model, WeSpeaker ResNet34, turns the sound of a sentence into 256 numbers, a *voiceprint* (formally a *speaker
+   embedding*). A profile is the average of that person's sentences.
+2. Each request gets a voiceprint too, and is compared with every profile. The score is 1 for identical. This runs while the
+   words are being recognised, takes about 0.05 s on the processor, and adds no noticeable wait.
+3. At 0.4 or more it is that person, if they are also clearly ahead of anyone else.
+4. A very short command, such as "lights off", often holds too little voice to be sure. For 60 seconds after a reply, an
+   unclear voice is taken to be the same person, unless it clearly isn't.
+
+| Tried with three people on Echo Dots | Score against one person's profile |
+|---|---|
+| That person, a second or more of speech | 0.53 to 0.78 |
+| That person, about half a second | 0.23 to 0.36 |
+| The two others | 0.21 at most |
+
+That is a small test. People who sound alike will score closer together, and children's voices change, so they may need to
+record again. The limits are [settings](#settingsjson).
+
+**Looking back.** The model sees only the last 40 messages of a conversation. For people with a profile, everything said and
+answered is also kept with its date, and the model can search it: "what did I say last week about the trip?" What it said
+about email or the calendar is left out.
+
+**It isn't a lock.** A recording or a similar voice could fool it. Use it to keep a household's conversations apart, not to
+protect secrets. The code is in `voice/who.py` and `agent/history.py`.
 
 ### Where the time goes
 
@@ -328,6 +380,19 @@ In PowerShell, from this folder:
 | `hue_one_room` | If all your Hue lights are in one room, its name in the Hue app, so they act as one. Otherwise leave it empty |
 | `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
 | `tuya_client_id`, `tuya_schema` | Your own Tuya app details, for `Connect Fans.cmd` |
+| `voices` | How [voice profiles](#voice-profiles) behave. See below |
+
+Inside `voices`, all optional:
+
+| Setting | Usually | What it does |
+|---|---|---|
+| `match` | 0.4 | The score needed to be recognised, from 0.2 to 0.9. **Raise it** if someone is taken for somebody else. **Lower it** if people with a profile are often not recognised |
+| `mismatch` | 0.25 | Below this score, in at least a second of speech, it decides that somebody else has taken over the conversation. It can't be above `match` |
+| `same_person_seconds` | 60 | How long after a reply an unclear voice is still taken to be the same person |
+| `forget_unknown_seconds` | 60 | How long after its last reply an unknown voice's conversation is forgotten |
+
+To see the scores, look at the voice server's window: it shows one for each request to an Echo, once there is a profile.
+Restart the voice server after changing a setting. If a value makes no sense, it says so there and uses the usual one.
 
 ### Connecting things
 
@@ -373,7 +438,9 @@ In PowerShell, from this folder:
 
 ## Privacy
 
-The sound of your voice is not saved, but the text of conversations is. The web page listens to everyone in the room while
+The sound of your voice is not saved, unless you set up a [voice profile](#voice-profiles): the sentences you repeat for it
+are kept in `agent/data/voices`, on your PC only. A voiceprint is personal data, so ask people before you add them. The text
+of conversations is saved, and with a profile it is kept until you delete it. An unknown voice's conversation isn't saved. The web page listens to everyone in the room while
 it is open and not muted, so let people know.
 
 Keys, sign-ins, `settings.json` and saved conversations stay in files that `.gitignore` leaves out. Check that before you
@@ -399,8 +466,9 @@ tests/test_quick.py          the rules
 tests/test_tools.py          the tools; add "model" to test the model's choices
 tests/test_live.py           pronunciation
 tests/test_times.py          clock times written out for the voice
+tests/test_who.py            voice profiles and the history, without sound
 tests/test_listen.py         speech recognition and end of turn
-tests/test_echo.py talking   also: trouble, followup, alerts, two, nearest
+tests/test_echo.py talking   also: trouble, followup, alerts, two, nearest, learn, people
 tests/test_server.py         the web page's connection
 ```
 
@@ -438,14 +506,18 @@ If you show or publish this data yourself, keep these credits with it.
 | [Pocket TTS](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) | Kyutai | CC BY 4.0 |
 | ["alba" voice](https://huggingface.co/kyutai/tts-voices) | Voice acted by Alba MacKenna | CC BY 4.0 |
 | [Smart Turn v3](https://huggingface.co/pipecat-ai/smart-turn-v3) | Pipecat | BSD 2-Clause |
+| [WeSpeaker ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) | The [WeSpeaker](https://github.com/wenet-e2e/wespeaker) project ([paper](https://arxiv.org/abs/2210.17016)), trained on VoxCeleb2 | CC BY 4.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | Silero | MIT |
+
+CC BY 4.0 is [here](https://creativecommons.org/licenses/by/4.0/). This project uses the models as they are downloaded.
 
 **Software**
 
 - [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) by Gamer92000, which makes the Echo Dot part possible.
   Getting into the Echo relies on the unlocking work of [R0rt1z2](https://github.com/R0rt1z2).
 - [Strands Agents](https://github.com/strands-agents), [llama.cpp](https://github.com/ggml-org/llama.cpp),
-  [transcribe.cpp](https://pypi.org/project/transcribe-cpp/), [tinytuya](https://github.com/jasonacox/tinytuya) and Tuya's
-  device sharing SDK. `requirements.txt` lists the other packages.
+  [transcribe.cpp](https://pypi.org/project/transcribe-cpp/), [tinytuya](https://github.com/jasonacox/tinytuya),
+  [kaldi-native-fbank](https://github.com/csukuangfj/kaldi-native-fbank) (Apache 2.0) and Tuya's device sharing SDK.
+  `requirements.txt` lists the other packages.
 
 Product names belong to their owners. Not affiliated with or endorsed by Amazon or any other company named here.

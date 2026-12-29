@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE.parent / "agent"))
 
 import numpy as np
 import uvicorn
+from strands import tool
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -34,6 +35,8 @@ import home_agent
 import home_settings
 import speech
 import timers
+from guard import PRIVATE
+from history import History
 from home_agent import build_agent
 from alerts import Alerts
 from echo import EchoLink, load_settings
@@ -42,8 +45,10 @@ from speech import (
     CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, RATE, WINDOW,
     Announcements, SentenceSplitter, SpeechDetector, Transcriber, TurnDetector, Voice, speakable,
 )
+from who import MODEL as VOICE_MODEL, Voices
 
 PORT = 8090
+GUEST_S = home_settings.VOICES["forget_unknown_seconds"]  # an unknown voice's conversation is forgotten this long after its last reply
 ORIGINS = {f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"}
 log = logging.getLogger("voice")
 
@@ -72,16 +77,13 @@ class Engines:
         self.turn = TurnDetector()
         self.transcriber = Transcriber()
         self.voice = Voice()
+        self.who = Voices(home_agent.DATA / "voices") if VOICE_MODEL.exists() else None
         self.listen_pool = ThreadPoolExecutor(1)  # speech to text: one job at a time
         self.speak_pool = ThreadPoolExecutor(1)  # text to speech: one job at a time
         self.agent_lock = asyncio.Lock()  # the page and the Echo share one agent
-        self.agent = build_agent(
-            session,
-            extra_prompt=VOICE_PROMPT,
-            callback_handler=None,
-            # No hidden thinking: it adds seconds of silence before each spoken reply.
-            params={"extra_body": {"thinking_budget_tokens": 0}},
-        )
+        self.session = session
+        self.agent = self.build(session)  # for the page, and for everyone while there are no voice profiles
+        self.people, self.guests = {}, {}  # name -> agent, and Echo -> [agent, when it last replied]
         self.quick = None if os.environ.get("MUSE_QUICK") == "0" else Quick(home_agent.DATA, self.transcriber.favour)
         if self.quick:
             self.quick.keep_fresh()
@@ -91,15 +93,66 @@ class Engines:
         for _ in self.voice.stream("Ready.", threading.Event()):
             pass
 
+    def build(self, session, about="", tools=(), memory="home"):
+        if self.who:
+            tools = (*tools, self.profile_tool())
+        return build_agent(
+            session,
+            extra_prompt=VOICE_PROMPT + about,
+            callback_handler=None,
+            # No hidden thinking: it adds seconds of silence before each spoken reply.
+            params={"extra_body": {"thinking_budget_tokens": 0}},
+            extra_tools=tools,
+            memory=memory,
+        )
+
+    def profile_tool(self):
+        @tool
+        def set_up_voice_profile() -> str:
+            """Start learning the voice of the person who is speaking, so that they get their own conversation. Only when they ask for it."""
+            if not timers.here:
+                return "This only works when they say it to an Echo. Tell them that."
+            self.who.begin(timers.here)
+            return "Started. Now say only this: What's your first name?"
+
+        return set_up_voice_profile
+
+    def agent_for(self, person, place, following=False):
+        """The agent that holds this person's conversation. person is None for a voice it doesn't know. Call it with agent_lock held."""
+        if not self.who or not self.who.known:
+            return self.agent
+        guest = self.guests.get(place)
+        if guest and time.monotonic() - guest[1] > GUEST_S:
+            guest[0].messages.clear()
+        if person is None:
+            if not guest:
+                guest = self.guests[place] = [self.build(None, "\nYou don't know who is speaking. This conversation isn't kept, and you can't "
+                                                              "save anything about them. They can say: set up my voice profile.", memory=None), 0]
+            guest[1] = time.monotonic()
+            return guest[0]
+        if person not in self.people:
+            key = "".join(c if c.isalnum() else "-" for c in person.lower())
+            history = History(home_agent.DATA / "history" / f"{key}.jsonl")
+            agent = self.build(f"{self.session}-{key}", f"\nYou are talking with {person}. You see only the latest messages: for anything "
+                               "earlier that they refer to, use search_history before you say you don't know.", (history.tool(),), memory=f"person-{key}")
+            agent.past = history
+            self.people[person] = agent
+        agent = self.people[person]
+        if following and guest and guest[0].messages:  # it wasn't sure at first, and now it is
+            agent.messages.extend(close_off(agent.messages) + guest[0].messages)
+            guest[0].messages.clear()
+        return agent
+
     def transcribe(self, audio):
         return asyncio.get_running_loop().run_in_executor(self.listen_pool, self.transcriber, audio)
 
-    async def ask(self, text, stop, wake_word=False, place=""):
+    async def ask(self, text, stop, wake_word=False, place="", agent=None):
         """Answer a request, by rule if it is a simple command and otherwise with the model. Yields the agent's events.
 
         The caller holds agent_lock. Without the wake word (a follow-up, or the page), "gym lights off" may be the TV.
-        place is the name of the Echo it was said to, or empty for the page.
+        place is the name of the Echo it was said to, or empty for the page. agent holds the conversation it belongs to.
         """
+        agent = agent or self.agent
         began, quick = time.perf_counter(), self.quick
         timers.here = place
         if quick:
@@ -109,7 +162,7 @@ class Engines:
             calls, reply = {}, ""
             if quick:
                 quick.begin()
-            async for event in self.agent.stream_async(text, cancel_signal=stop):
+            async for event in agent.stream_async(text, cancel_signal=stop):
                 reply += event.get("data", "")
                 for part in event.get("message", {}).get("content", []):
                     if use := part.get("toolUse"):
@@ -120,22 +173,38 @@ class Engines:
             if quick:
                 quick.used_by_model(list(calls.values()), reply)
                 quick.note(text, "model", [c[0] for c in calls.values()], time.perf_counter() - began)
+            self.keep(agent, text, reply, {c[0] for c in calls.values()})
             return
         if stop.is_set():
             return
         # From here on it is finished whatever happens, and never handed to the model, which might do it twice.
         calls, reply = await asyncio.to_thread(quick.run, plan)
         messages = as_messages(text, calls, reply)
-        self.agent.messages.extend(close_off(self.agent.messages) + messages)
+        agent.messages.extend(close_off(agent.messages) + messages)
         for part in messages[1]["content"]:
             yield {"event": {"contentBlockStart": {"start": {"toolUse": part["toolUse"]}}}}
         yield {"data": reply + " "}  # the space lets the sentence be spoken at once
         quick.note(text, "rule", [c[0] for c in calls], time.perf_counter() - began)
         try:
-            self.agent.conversation_manager.apply_management(self.agent)
-            await self.agent._session_manager.save_snapshot(self.agent, is_latest=True)
+            agent.conversation_manager.apply_management(agent)
+            if agent._session_manager:
+                await agent._session_manager.save_snapshot(agent, is_latest=True)
         except Exception:
             log.exception("the conversation couldn't be saved")
+        self.keep(agent, text, reply, {c[0] for c in calls})
+
+    def replied(self, place):
+        """This Echo has finished speaking. An unknown voice's time starts now."""
+        if guest := self.guests.get(place):
+            guest[1] = time.monotonic()
+
+    def keep(self, agent, text, reply, used):
+        """Add the exchange to the person's history. What it read out of email and the like isn't kept."""
+        if past := getattr(agent, "past", None):
+            try:
+                past.add(text, "(About email, the calendar or earlier conversations. Not kept.)" if used & PRIVATE else reply)
+            except OSError:
+                log.exception("the history couldn't be saved")
 
     async def say(self, text, stop):
         """Yield the spoken audio for one sentence as it is made."""

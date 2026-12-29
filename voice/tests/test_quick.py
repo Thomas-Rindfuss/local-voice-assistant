@@ -414,6 +414,7 @@ async def fitting_in():
     import server
 
     engines = SimpleNamespace(agent=FakeAgent(), quick=q)
+    engines.keep = lambda *exchange: server.Engines.keep(engines, *exchange)
 
     async def ask(text, stop=None, **more):
         return [e async for e in server.Engines.ask(engines, text, stop or threading.Event(), **more)]

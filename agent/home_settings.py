@@ -33,6 +33,32 @@ def _home(found: dict) -> tuple[float, float, str] | None:
     return round(lat, 2), round(lon, 2), str(found.get("city") or "").strip() or "your area"
 
 
+def _voices(found: dict) -> dict:
+    """How voice profiles behave. A value that makes no sense is reported, and the usual one is used."""
+    usual = {
+        "match": (0.4, 0.2, 0.9),  # at least this alike: it is that person. Higher is stricter
+        "mismatch": (0.25, 0.0, 0.9),  # less alike than this: someone else has taken over
+        "same_person_seconds": (60, 0, 3600),  # after a reply, an unclear voice is taken to be the same person's
+        "forget_unknown_seconds": (60, 5, 86400),  # after its last reply, an unknown voice's conversation is forgotten
+    }
+    given = found.get("voices") or {}
+    result = {name: value for name, (value, _, _) in usual.items()}
+    if not isinstance(given, dict):
+        print('settings.json: "voices" should start with { and end with }, so it is ignored', flush=True)
+        return result
+    for name, value in given.items():
+        if name not in usual:
+            print(f'settings.json: there is no voice setting called "{name}"', flush=True)
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not usual[name][1] <= value <= usual[name][2]:
+            print(f'settings.json: "{name}" should be a number from {usual[name][1]} to {usual[name][2]}, so {usual[name][0]} is used', flush=True)
+        else:
+            result[name] = value
+    if result["mismatch"] > result["match"]:
+        print('settings.json: "mismatch" can\'t be above "match", so they are made equal', flush=True)
+        result["mismatch"] = result["match"]
+    return result
+
+
 _found = _load()
 HOME = _home(_found)  # (latitude, longitude, city), or None if not filled in
 HUE_ONE_ROOM = str(_found.get("hue_one_room") or "").strip()
@@ -40,4 +66,5 @@ DEVICE_NETWORK = str(_found.get("device_network") or "").strip()
 TUYA_CLIENT_ID = str(_found.get("tuya_client_id") or "").strip()
 TUYA_SCHEMA = str(_found.get("tuya_schema") or "").strip()
 CLOCK_24 = str(_found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
+VOICES = _voices(_found)
 NO_HOME = "The home location isn't set up. Ask which town they mean, or tell the user to fill in settings.json."

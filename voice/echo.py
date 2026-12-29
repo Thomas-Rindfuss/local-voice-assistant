@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+import home_settings
 from speech import (
     CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, WINDOW, Announcements, SentenceSplitter, SpeechDetector, speakable,
 )
@@ -48,6 +49,7 @@ MAX_FOLLOW_UPS = 10  # in a row, so a TV can't keep the conversation going for e
 LEAD_IN_MS = 800  # the silence the Echo puts in front of every request
 CONVERSATION_OVER = {"thanks", "thank you", "no thanks", "no thank you", "thats all", "thats it", "im good", "goodbye", "bye"}
 SAME_WAKE_S = 1.5  # Echos woken this close together heard the same person
+SAME_PERSON_S = home_settings.VOICES["same_person_seconds"]  # after a reply, an unclear voice is taken to be the same person's for this long
 SORRY = "Sorry, I can't reach the assistant right now."
 
 log = logging.getLogger("voice.echo")
@@ -102,6 +104,7 @@ class EchoLink:
         self.others = []  # the other Echos, which may hear the same person
         self.woke = None  # when the wake word was heard, or None for a follow-up
         self.took = None  # the wake word it last answered
+        self.person, self.person_at = None, -1e9  # whose voice it heard last, and when that was answered
         self.requests = 0  # how many times someone has started talking to it
         self.played = asyncio.Event()  # the Echo finished playing the last part
 
@@ -324,13 +327,30 @@ class EchoLink:
         try:
             if previous:
                 await asyncio.wait([previous])
-            text = await self.engines.transcribe(audio)
+            who, person = self.engines.who, None
+            if who and who.known:
+                current = self.person if following or time.monotonic() - self.person_at < SAME_PERSON_S else None
+                text, (person, found) = await asyncio.gather(
+                    self.engines.transcribe(audio), asyncio.to_thread(who.identify, audio, current))
+                print(f"{self.name} voice: {found}", flush=True)
+            else:
+                text = await self.engines.transcribe(audio)
+            if who and text.strip():
+                connected = 1 + sum(o.writer is not None for o in self.others)
+                if lesson := await asyncio.to_thread(who.learn, self.name, audio, text, connected):
+                    await self.send("transcript", {"text": text[:MAX_TEXT]})
+                    if await self.say(lesson[0], stop) and lesson[1] and self.follow_up:
+                        await self.send("continue-conversation")
+                    return
             plain = re.sub(r"[^\w\s]", "", text).strip().lower()
             if not plain or plain in NEVER_MIND or (following and plain in CONVERSATION_OVER):
                 await self.send("error", {"text": "Nothing to do", "code": "stt-no-text-recognized"})
                 return
             await self.send("transcript", {"text": text[:MAX_TEXT]})
+            self.person = person
             answered = await self.reply_to(text, stop, ended, following)
+            self.person_at = time.monotonic()
+            self.engines.replied(self.name)
             if answered and not stop.is_set() and self.follow_up and self.follow_ups < MAX_FOLLOW_UPS:
                 await self.send("continue-conversation")
         except OSError:
@@ -342,6 +362,13 @@ class EchoLink:
                 await self.send("error", {"text": "Request failed", "code": "failed"})
             except OSError:
                 pass
+
+    async def say(self, words, stop):
+        """Say these words as the reply. True if they were played to the end."""
+        sentences = asyncio.Queue()
+        sentences.put_nowait(words)
+        sentences.put_nowait(None)
+        return await self.speak(sentences, stop, None) and not stop.is_set()
 
     async def reply_to(self, text, stop, ended, following=False):
         """Ask the agent and speak its reply. True if the whole reply was played."""
@@ -356,7 +383,8 @@ class EchoLink:
         failed = False
         try:
             async with self.engines.agent_lock:
-                async for event in self.engines.ask(text, stop, wake_word=not following, place=self.name):
+                agent = await asyncio.to_thread(self.engines.agent_for, self.person, self.name, following)
+                async for event in self.engines.ask(text, stop, wake_word=not following, place=self.name, agent=agent):
                     if stop.is_set():
                         continue  # let the agent wind down cleanly
                     if "data" in event:

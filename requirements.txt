@@ -1,6 +1,7 @@
 # Tested with Python 3.13 on Windows 11
 fastapi==0.169.0
 huggingface_hub==2.8.0
+kaldi-native-fbank==1.24.0
 numpy==2.5.5
 onnxruntime==1.32.0
 openai==3.76.1

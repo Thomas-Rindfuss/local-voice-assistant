@@ -70,7 +70,9 @@ def load_api_key() -> str:
     return key or (HERE.parent / "api-key.txt").read_text().strip()
 
 
-def build_agent(session: str, *, extra_prompt="", callback_handler=print_reply, params=None) -> Agent:
+def build_agent(session: str | None, *, extra_prompt="", callback_handler=print_reply, params=None, extra_tools=(), memory: str | None = "home") -> Agent:
+    """session is the name of the saved conversation to go on with, or None for one that isn't saved.
+    memory is the name of the store for lasting facts, or None for none."""
     storage = LocalFileStorage(str(DATA))
     model = OpenAIModel(
         client_args={
@@ -85,13 +87,13 @@ def build_agent(session: str, *, extra_prompt="", callback_handler=print_reply, 
         agent_id="home-agent",
         system_prompt=SYSTEM_PROMPT + extra_prompt,
         callback_handler=callback_handler,
-        tools=[get_time, weather.get_weather, *timers.TOOLS, *lights.TOOLS, *fans.TOOLS, *google_tools.TOOLS, places.find_places, web_search],
+        tools=[get_time, weather.get_weather, *timers.TOOLS, *lights.TOOLS, *fans.TOOLS, *google_tools.TOOLS, places.find_places, web_search, *extra_tools],
         hooks=[OutsideTextGuard()],
         memory_manager=MemoryManager(
-            stores=[FileMemoryStore(name="home", storage=storage)],
+            stores=[FileMemoryStore(name=memory, storage=storage)],
             add_tool_config=True,  # lets the model save memories
-        ),
-        session_manager=SnapshotSessionManager(session, storage=storage),
+        ) if memory else None,
+        session_manager=SnapshotSessionManager(session, storage=storage) if session else None,
     )
 
 

@@ -5,6 +5,8 @@
     python tests/test_echo.py alerts       timers and reminders said unasked
     python tests/test_echo.py two          two Echos: each its own timers, reminders on both
     python tests/test_echo.py nearest      two Echos hear the same person: only the nearer one answers
+    python tests/test_echo.py learn        setting up a voice profile, half at each of two Echos
+    python tests/test_echo.py people       each known voice has its own conversation, others are soon forgotten
     python tests/test_echo.py followup     listening again after a reply, without the wake word
 
 Needs Muse Glimmer running and the clips in tests/phrases. Doesn't use the web server, and
@@ -691,6 +693,93 @@ async def nearest():
         task.cancel()
 
 
+async def two_dots():
+    """Two Echos, "Echo" and "Office", and a way to say things to them. pitch 1.35 makes it another voice."""
+    engines, a, link, tools, words, long = await setup(follow_up=2)
+    b = await Dot().start()
+    b.connect(engines, 2, "Office")
+    a.link.others, b.link.others = [b.link], [a.link]
+    await asyncio.sleep(1)
+
+    async def spoken(text, pitch=1):
+        audio = b"".join([x async for x in engines.say(text, threading.Event())])
+        return frames(soxr.resample(np.frombuffer(audio, "<i2").astype(np.float32) / 32768, engines.voice.rate * pitch, 16000))
+
+    return engines, a, b, tools, words, spoken
+
+
+async def learn():
+    import who as whose
+    engines, a, b, tools, words, spoken = await two_dots()
+    folder = home_agent.DATA / "voices"
+
+    async def talk(dot, sentences):
+        """Wake it with the first sentence and go on without the wake word. Returns the last reply."""
+        clips = [await spoken(s) for s in sentences]
+        count, mark = dot.follow_ups, len(dot.log)
+        dot.wake(clips[0])
+        for number, speech in enumerate(clips[1:], 1):
+            end = time.perf_counter() + 30
+            while dot.follow_ups < count + number and time.perf_counter() < end:
+                await asyncio.sleep(0.02)
+            if dot.follow_ups < count + number:
+                return ""
+            dot.audio, mark = bytearray(), len(dot.log)
+            dot.mic.extend(speech)
+        await dot.until("SPEAKING", 20, mark)
+        await dot.quiet(mark)
+        return await words(bytes(dot.audio))
+
+    said = await talk(a, ["Set up my voice profile.", "My name is Alba.", "Yes.", *whose.HALVES[0]])
+    report("first half: asks for the other Echo", "another echo" in said.lower(), repr(said))
+    said = await talk(b, ["I'm ready.", *whose.HALVES[1]])
+    report("second half: finished", "everything" in said.lower() and len(engines.who.known) == 1, f"{said!r}, {list(engines.who.known)}")
+    report("no request was carried out", not tools and not timers.load(), str(tools))
+    report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+
+
+async def people():
+    import server
+    engines, a, b, tools, words, spoken = await two_dots()
+    done, heard, _ = await a.ask(clip(0))
+    report("no profiles: the shared conversation, as before", done and tools == ["set_lights"] and engines.agent.messages
+           and not engines.people and not engines.guests)
+
+    folder = home_agent.DATA / "voices" / "Alba"
+    folder.mkdir(parents=True)
+    for number, text in enumerate(("What's the weather going to be like this weekend?", "Remind me to call the dentist tomorrow.", "What time is it?")):
+        sf.write(folder / f"{number}.wav", np.frombuffer(b"".join(await spoken(text)), "<i2"), 16000)
+    engines.who.load()
+    shared = len(engines.agent.messages)
+
+    done, heard, _ = await a.ask(await spoken("My favourite colour is purple. Please just say okay."))
+    alba = engines.people.get("Alba")
+    report("a known voice has its own conversation", done and alba and "purple" in str(alba.messages) and not engines.guests
+           and len(engines.agent.messages) == shared, repr(heard))
+    done, heard, audio = await b.ask(await spoken("What did I say my favourite colour is?"))
+    report("which goes on at the other Echo", "purple" in (await words(audio)).lower(), f"{heard!r} -> {await words(audio)!r}")
+
+    server.GUEST_S = 8
+    done, heard, audio = await a.ask(await spoken("What did I say my favourite colour is?", 1.35))
+    said = await words(audio)
+    guest = engines.guests.get("Echo")
+    report("an unknown voice doesn't see it", done and guest and guest[0].messages and "purple" not in said.lower(), f"{heard!r} -> {said!r}")
+    done, heard, audio = await a.ask(await spoken("Let's talk about penguins. How tall is the tallest kind of penguin?", 1.35))
+    report("it remembers an unknown voice for a moment", len([m for m in guest[0].messages if m["role"] == "user"]) >= 2)
+    await asyncio.sleep(10)
+    done, heard, audio = await a.ask(await spoken("Which animal did I just ask you about?", 1.35))
+    said = await words(audio)
+    report("and then forgets", done and "penguin" not in said.lower() and "penguin" not in str(guest[0].messages), f"{heard!r} -> {said!r}")
+
+    saved = [p.relative_to(home_agent.DATA).as_posix() for p in home_agent.DATA.rglob("*.json*")]
+    kept = (home_agent.DATA / "history" / "alba.jsonl").read_text(encoding="utf-8")
+    report("only the known voice is saved", kept.count("\n") == 2 and "purple" in kept and "penguin" not in "".join(
+        p.read_text(encoding="utf-8") for p in home_agent.DATA.rglob("*.json*")), str(saved))
+    again = await asyncio.to_thread(Engines, "echo-test")
+    report("after a restart it goes on", "purple" in str(again.agent_for("Alba", "Echo").messages))
+    report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+
+
 def _keep_count(link):
     """Start listening as if this were the tenth follow-up in a row."""
     original = link.start_listening
@@ -703,6 +792,6 @@ def _keep_count(link):
 
 
 if __name__ == "__main__":
-    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest}[sys.argv[1]]
-    asyncio.run(asyncio.wait_for(part(), 200))
+    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people}[sys.argv[1]]
+    asyncio.run(asyncio.wait_for(part(), 280))
     print(f"{failures} failed", flush=True)
