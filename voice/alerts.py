@@ -1,4 +1,6 @@
-"""Says timers and reminders aloud when they are due, on the Echo or else on the open voice page.
+"""Says timers and reminders aloud when they are due, on the Echos or else on the open voice page.
+
+A timer is said by the Echo it was set on, or another one if that is away. A reminder is said by all of them.
 
 A timer is said three times and a reminder twice, unless you say the wake word or press the Echo's button first.
 """
@@ -29,8 +31,8 @@ def chime(rate):
 
 
 class Alerts:
-    def __init__(self, rate, echo=None, page=lambda: None, quick=None):
-        self.sound, self.echo, self.page, self.quick = chime(rate), echo, page, quick
+    def __init__(self, rate, echos=(), page=lambda: None, quick=None):
+        self.sound, self.echos, self.page, self.quick = chime(rate), echos, page, quick
         self.tries = {}  # timer or reminder id: how often it was sent without being confirmed
 
     async def run(self):
@@ -47,10 +49,15 @@ class Alerts:
         if old := {i["id"] for i in items if now - i["at"] > timers.FORGET_S}:
             timers.finished(old)
         items = [i for i in items if i["id"] not in old]
-        if not items or not await self.quiet():
+        if not items:
+            return
+        first = items[0]
+        where = self.targets(first)
+        items = [i for i in items if self.targets(i) == where]  # the rest get their turn after this
+        if not await self.quiet(first):
             return
         kind = "timer" if any(i["kind"] == "timer" for i in items) else "reminder"
-        heard = await self.say(" ".join(timers.announcement(i) for i in items), kind)
+        heard = await self.say(first, " ".join(timers.announcement(i) for i in items), kind)
         if heard is None:
             # Not confirmed, for example because the Echo dropped off the Wi-Fi: try again shortly, but not for ever.
             self.tries = {i["id"]: self.tries.get(i["id"], 0) + 1 for i in items}
@@ -64,11 +71,11 @@ class Alerts:
         for _ in range(ROUNDS[kind] - 1 - already):
             if heard:
                 return
-            before = self.requests()
+            before = self.requests(first)
             await asyncio.sleep(GAP_S[kind])
-            if self.requests() != before or not await self.quiet():
+            if self.requests(first) != before or not await self.quiet(first):
                 return
-            heard = await self.say(text, kind)
+            heard = await self.say(first, text, kind)
             if heard is None:
                 return
 
@@ -76,27 +83,41 @@ class Alerts:
         timers.finished(ids)
         self.tries = {i: tries for i, tries in self.tries.items() if i not in ids}
 
-    def target(self):
-        return self.echo if self.echo and self.echo.writer else self.page()
+    def targets(self, item):
+        """Where to say it: the Echos that are connected, or else the page if it is open."""
+        found = [e for e in self.echos if e.writer]
+        if item["kind"] == "timer":
+            found = [e for e in found if e.name == item.get("echo")] or found[:1]
+        return found or [p for p in (self.page(),) if p]
 
-    def requests(self):
-        target = self.target()
-        return target, target and target.requests
+    def requests(self, item):
+        return [(t, t.requests) for t in self.targets(item)]
 
-    async def quiet(self):
+    async def quiet(self, item):
         """Wait briefly for a gap in the conversation."""
         end = time.monotonic() + QUIET_S
         while time.monotonic() < end:
-            target = self.target()
-            if not target or target.occupied:
+            targets = self.targets(item)
+            if not targets or any(t.occupied for t in targets):
                 return False
             await asyncio.sleep(0.1)
         return True
 
-    async def say(self, text, kind):
+    async def say(self, item, text, kind):
         """True if someone stopped it, False if it played to the end, None if it wasn't said."""
-        target = self.target()
-        heard = await target.announce(text, self.sound) if target else None
+        targets = self.targets(item)
+        saying = set(targets)
+
+        async def on(target):
+            stopped = await target.announce(text, self.sound)
+            saying.discard(target)
+            if stopped:  # stopping it in one room stops it in the others
+                for other in saying:
+                    other.stop.set()
+            return stopped
+
+        results = await asyncio.gather(*(on(t) for t in targets))
+        heard = True if True in results else False if False in results else None
         if heard is not None and self.quick:
             self.quick.announced(kind)
         return heard

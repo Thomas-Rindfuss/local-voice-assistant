@@ -247,6 +247,13 @@ def doing():
     report("not after the model asked something", read_last("Turn them off") is None)
     q.used_by_model([("web_search", {}, "News")], "Here's the news.")
     report("not after a web search", read_last("Turn them off") is None)
+    do("Turn on the gym lights")
+    q.heard_by("Bedroom")
+    report("\"undo that\" to another Echo isn't about this one", q.plan("Undo that", True) is None and q.plan("Turn it off", True) is None)
+    do("Turn on the gym lights")
+    q.heard_by("Bedroom")
+    report("but to the same Echo it is", q.plan("Undo that", True) is not None)
+    q.heard_by("")
     q.used_by_model([("set_fan", {"which": "bedroom", "on": True}, "Done: Bedroom Fan set to on.")], "Done.")
     report("a fan the model started", read_last("Turn it off") == off("f1"))
 

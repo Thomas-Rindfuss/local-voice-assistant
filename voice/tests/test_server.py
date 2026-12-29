@@ -46,7 +46,7 @@ def start_server():
     home_agent.DATA = Path(tempfile.mkdtemp(prefix="page-test-"))
     timers.FILE = home_agent.DATA / "timers.json"
     fake_hue.install()
-    server.load_settings = lambda: None
+    server.load_settings = lambda: []
     server.ORIGINS = {ORIGIN}
     running = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=PORT, log_level="warning"))
     threading.Thread(target=running.run, daemon=True).start()

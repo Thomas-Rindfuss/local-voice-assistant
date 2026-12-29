@@ -132,12 +132,48 @@ def _say_live(text):
     return _LIVE.sub(respell, text)
 
 
+# Given "11:09", the voice often says "eleven though nine". Written out, it gets it right.
+_TIME = re.compile(r"(?<![\d:.,/])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])(?:\s*(?P<half>[ap]\.?m)\b)?", re.IGNORECASE)
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+         "seventeen eighteen nineteen").split()
+_TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty"}
+
+
+CLOCK_24 = False  # "fifteen oh five" instead of "three oh five PM". The server sets it from settings.json
+_WHOLE_HOUR = re.compile(r"(?<![\d:.,/$-])(0?[1-9]|1[0-2])\s*(?P<half>[ap]\.?m)\b", re.IGNORECASE)
+
+
+def _number(n):
+    return _ONES[n] if n < 20 else _TENS[n // 10] + ("-" + _ONES[n % 10] if n % 10 else "")
+
+
+def _say_time(text):
+    def words(match):
+        hour, minute = int(match[1]), int(match[2]) if match.re is _TIME else 0
+        half = match["half"] or ""
+        if CLOCK_24:
+            if half and hour <= 12:
+                hour = hour % 12 + (12 if half[0] in "pP" else 0)
+            return f"{_number(hour)} " + ("hundred" if not minute else f"oh {_number(minute)}" if minute < 10 else _number(minute))
+        if not half and not 1 <= hour <= 12:  # 15:05
+            half = "PM" if hour else "AM"
+        said = _number((hour - 1) % 12 + 1)
+        if minute:
+            said += f" oh {_number(minute)}" if minute < 10 else f" {_number(minute)}"
+        elif not half:
+            said += " o'clock"
+        return f"{said} {half}" if half else said
+
+    return _WHOLE_HOUR.sub(words, _TIME.sub(words, text))
+
+
 def speakable(text):
     """Turn written text into something that reads aloud well."""
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links: keep the label
     text = re.sub(r"[*_`#>|]+", "", text)
     text = re.sub(r"\s*°\s*F\b", " degrees", text)
     text = text.replace("°", " degrees").replace("%", " percent")
+    text = _say_time(text)
     text = _say_live(re.sub(r"\s+", " ", text).strip())
     return text if re.search(r"\w", text) else ""
 

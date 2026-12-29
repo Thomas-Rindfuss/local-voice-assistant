@@ -13,6 +13,8 @@ from pathlib import Path
 
 from strands import tool
 
+import home_settings
+
 FILE = Path(__file__).resolve().parent / "data" / "timers.json"
 MAX_ITEMS = 50
 FORGET_S = 24 * 3600  # don't announce something this long after it was due
@@ -20,6 +22,7 @@ LATE_S = 120  # say when it was due if it is this late
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 REPEATS = {"daily": "every day", "weekdays": "every weekday", "weekly": "every week"}
 _lock = threading.RLock()
+here = ""  # the name of the Echo the current request came from, set by the voice server
 
 
 # ---- saved list ----
@@ -78,7 +81,7 @@ def _next(at: float, repeat: str, now: float) -> float:
 # ---- wording ----
 
 def clock(when: datetime) -> str:
-    return f"{when.hour % 12 or 12}:{when:%M} {when:%p}"
+    return f"{when:%H:%M}" if home_settings.CLOCK_24 else f"{when.hour % 12 or 12}:{when:%M} {when:%p}"
 
 
 def day_name(day: date, today: date | None = None) -> str:
@@ -137,7 +140,7 @@ def set_timer(hours: float = 0, minutes: float = 0, seconds: float = 0, label: s
     if not 1 <= total <= 24 * 3600:
         return "Refused: a timer must be between 1 second and 24 hours. Use set_reminder for anything longer."
     label = label.strip().removesuffix("timer").strip()[:60]
-    item = {"kind": "timer", "text": label, "seconds": total, "at": time.time() + total, "repeat": ""}
+    item = {"kind": "timer", "text": label, "seconds": total, "at": time.time() + total, "repeat": "", "echo": here}
     return f"Started: {title(item)}." if _add(item) else "Refused: there are too many timers already."
 
 

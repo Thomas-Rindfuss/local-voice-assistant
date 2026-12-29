@@ -5,6 +5,7 @@ finished, asks the agent and streams the spoken reply back. This side makes the 
 so nothing on this PC is opened to the network.
 
 To turn it on, create echo.json next to this file:  {"host": "192.168.1.30"}
+For several:  {"echos": [{"name": "Kitchen", "host": "192.168.1.30"}, {"name": "Bedroom", "host": "192.168.1.31"}]}
 
 How the Echo behaves (from its source, src/hassmic/main.c and proto_wyoming.c):
 - It streams until it gets a transcript or an error, so every request must end with one.
@@ -14,6 +15,8 @@ How the Echo behaves (from its source, src/hassmic/main.c and proto_wyoming.c):
   made and each with its own audio-stop, and the next part waits until the last has played.
 - After a reply, "continue-conversation" makes it listen again without the wake word. That is our
   own addition to its software; an Echo without it ignores the message and simply stays quiet.
+- Echos can agree among themselves which one answers, but only with Home Assistant, not over
+  Wyoming. So that choice is made here: see nearest().
 """
 
 import asyncio
@@ -44,26 +47,34 @@ FOLLOW_UP_S = 5  # how long to listen again after a reply; "follow_up": 0 in ech
 MAX_FOLLOW_UPS = 10  # in a row, so a TV can't keep the conversation going for ever
 LEAD_IN_MS = 800  # the silence the Echo puts in front of every request
 CONVERSATION_OVER = {"thanks", "thank you", "no thanks", "no thank you", "thats all", "thats it", "im good", "goodbye", "bye"}
+SAME_WAKE_S = 1.5  # Echos woken this close together heard the same person
 SORRY = "Sorry, I can't reach the assistant right now."
 
 log = logging.getLogger("voice.echo")
 
 
 def load_settings():
-    """The Echo's address, or None if no Echo is set up."""
+    """The settings of each Echo. Empty if none is set up. "pause" and "follow_up" can be set for all of them or for each."""
     if not SETTINGS.exists():
-        return None
+        return []
     try:
-        settings = json.loads(SETTINGS.read_text(encoding="utf-8-sig"))
-        host, port = settings["host"].strip(), int(settings.get("port", PORT))
-        pause = settings.get("pause", "normal")
-        follow_up = float(settings.get("follow_up", FOLLOW_UP_S))
-        if not host or pause not in PAUSES or not 0 <= follow_up <= 30:
-            raise ValueError("host is empty, pause is unknown or follow_up isn't 0 to 30 seconds")
-        return {"host": host, "port": port, "pause": pause, "follow_up": follow_up}
+        shared = json.loads(SETTINGS.read_text(encoding="utf-8-sig"))
+        found = []
+        for number, own in enumerate(shared.get("echos") or [shared], 1):
+            settings = {**shared, **own}
+            host, port = settings["host"].strip(), int(settings.get("port", PORT))
+            pause = settings.get("pause", "normal")
+            follow_up = float(settings.get("follow_up", FOLLOW_UP_S))
+            name = str(own.get("name") or ("Echo" if own is shared else f"Echo {number}")).strip()
+            if not host or pause not in PAUSES or not 0 <= follow_up <= 30:
+                raise ValueError("host is empty, pause is unknown or follow_up isn't 0 to 30 seconds")
+            if any(name == f["name"] or (host, port) == (f["host"], f["port"]) for f in found):
+                raise ValueError("two Echos have the same name or address")
+            found.append({"host": host, "port": port, "pause": pause, "follow_up": follow_up, "name": name})
+        return found
     except (ValueError, KeyError, TypeError, AttributeError) as e:
-        print(f"echo.json isn't valid, so the Echo is off: {e!r}", flush=True)
-        return None
+        print(f"echo.json isn't valid, so no Echo is used: {e!r}", flush=True)
+        return []
 
 
 async def read_event(reader):
@@ -81,13 +92,16 @@ async def read_event(reader):
 
 
 class EchoLink:
-    def __init__(self, engines, host, port=PORT, pause="normal", follow_up=0):
-        self.engines, self.host, self.port, self.pause = engines, host, port, pause
+    def __init__(self, engines, host, port=PORT, pause="normal", follow_up=0, name="Echo"):
+        self.engines, self.host, self.port, self.pause, self.name = engines, host, port, pause, name
         self.follow_up, self.follow_ups = follow_up, 0  # seconds, and how many in a row so far
         self.detector = SpeechDetector()
         self.writer, self.lock = None, asyncio.Lock()
         self.reply, self.stop = None, threading.Event()
         self.listening = False
+        self.others = []  # the other Echos, which may hear the same person
+        self.woke = None  # when the wake word was heard, or None for a follow-up
+        self.took = None  # the wake word it last answered
         self.requests = 0  # how many times someone has started talking to it
         self.played = asyncio.Event()  # the Echo finished playing the last part
 
@@ -99,12 +113,12 @@ class EchoLink:
                 reader, self.writer = await asyncio.wait_for(
                     asyncio.open_connection(self.host, self.port, limit=MAX_HEADER), 5
                 )
-                print("Echo connected.", flush=True)
+                print(f"{self.name} connected.", flush=True)
                 wait = 1
                 await self.serve(reader)
             except (OSError, EOFError, asyncio.TimeoutError, asyncio.LimitOverrunError, ValueError, KeyError) as e:
                 if wait == 1:
-                    log.warning("Echo not connected (%r), trying again", e)
+                    log.warning("%s not connected (%r), trying again", self.name, e)
             except Exception:  # whatever else goes wrong, keep the Echo working
                 log.exception("the Echo connection failed, trying again")
             finally:
@@ -148,7 +162,7 @@ class EchoLink:
                     self.last_heard = time.monotonic()
                     await self.on_event(kind, data, payload)
             except (OSError, EOFError, asyncio.LimitOverrunError, ValueError, KeyError) as e:
-                log.warning("Echo connection ended: %r", e)
+                log.warning("%s connection ended: %r", self.name, e)
             finally:
                 watching.cancel()
 
@@ -167,7 +181,7 @@ class EchoLink:
                     pinged = now
                     await self.send("ping")
             except OSError as e:
-                log.warning("Echo connection lost: %r", e)
+                log.warning("%s connection lost: %r", self.name, e)
                 if self.writer:
                     self.writer.transport.abort()  # ends the read in serve()
                 return
@@ -195,6 +209,8 @@ class EchoLink:
         self.leftover = np.zeros(0, np.float32)
         self.before, self.recent = deque(maxlen=20), deque(maxlen=5)
         self.speech, self.in_speech = [], False
+        self.woke = None if following else time.monotonic()
+        self.levels, self.voiced = [], []  # how loud each moment was, and those with speech in them
         self.silence, self.waited, self.finished = 0, 0, None
         self.last_audio, self.listening = time.monotonic(), True
 
@@ -212,6 +228,11 @@ class EchoLink:
 
     async def on_window(self, window):
         chance = self.detector(window)
+        level = float(np.sqrt(np.mean(window**2)))
+        if level > 1e-5:  # not the made-up silence in front
+            self.levels.append(level)
+            if chance > 0.5:
+                self.voiced.append(level)
         if not self.in_speech:
             self.before.append(window)
             self.recent.append(chance > 0.5)
@@ -230,6 +251,8 @@ class EchoLink:
             self.finished = self.engines.turn(np.concatenate(self.speech)) > 0.5
         done, unfinished = PAUSES[self.pause]
         if self.silence >= (done if self.finished else unfinished) or len(self.speech) * MS >= MAX_SPEECH_MS:
+            if not await self.nearest():
+                return
             self.listening = False
             await self.send("voice-stopped")  # the light ring shows it's thinking
             previous, self.stop = self.reply, threading.Event()
@@ -238,6 +261,42 @@ class EchoLink:
             self.reply = asyncio.create_task(
                 self.answer(previous, np.concatenate(self.speech), self.stop, ended, following)
             )
+
+    def clearness(self):
+        """How far the voice stands out from the room's noise, in dB. Loudness alone says nothing about
+        distance, because each Echo turns its microphone up until speech has the same level."""
+        if len(self.voiced) < 3:
+            return 0.0
+        return 20 * float(np.log10(np.median(self.voiced) / np.percentile(self.levels, 10)))
+
+    async def nearest(self):
+        """If several Echos heard the same person, keep the one that heard them best. True if that is this one.
+
+        It is decided when the first of them has heard the whole request, so nobody waits for it."""
+        def same(wake):
+            return self.woke is not None and wake is not None and abs(wake - self.woke) < SAME_WAKE_S
+
+        if any(same(o.took) for o in self.others):  # another one is answering already
+            await self.nothing_said()
+            return False
+        rivals = [o for o in self.others if o.listening and same(o.woke)]
+        if not rivals:
+            self.took = self.woke
+            return True
+        clear = {link: link.clearness() for link in (self, *rivals)}
+        best = max(clear, key=clear.get)
+        print(f"{best.name} answers: " + ", ".join(f"{link.name} {db:.0f} dB" for link, db in clear.items()), flush=True)
+        losers = [link for link in clear if link is not best]
+        for link in losers:
+            link.listening = False
+        for link in losers:
+            try:
+                await link.nothing_said()  # its ring goes dark, without a sound
+            except OSError:
+                pass  # it just went away
+        if best is self:
+            self.took = self.woke
+        return best is self
 
     # ---- timers and reminders ----
 
@@ -297,7 +356,7 @@ class EchoLink:
         failed = False
         try:
             async with self.engines.agent_lock:
-                async for event in self.engines.ask(text, stop, wake_word=not following):
+                async for event in self.engines.ask(text, stop, wake_word=not following, place=self.name):
                     if stop.is_set():
                         continue  # let the agent wind down cleanly
                     if "data" in event:
@@ -376,7 +435,7 @@ class EchoLink:
                                 started = True
                                 limit.reschedule(None)
                                 if ended:
-                                    print(f"Echo reply started after {time.perf_counter() - ended:.1f} s", flush=True)
+                                    print(f"{self.name} reply started after {time.perf_counter() - ended:.1f} s", flush=True)
                             size += len(audio)
                             await self.send("audio-chunk", sound, audio)
                         ready.popleft()

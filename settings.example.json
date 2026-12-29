@@ -2,6 +2,7 @@
   "latitude": null,
   "longitude": null,
   "city": "",
+  "clock": 12,
   "hue_one_room": "",
   "device_network": "",
   "tuya_client_id": "",

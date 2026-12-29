@@ -546,6 +546,7 @@ class Quick:
         self.names, self.last, self.last_at, self.change = Names(), None, 0, None
         self.kasa, self.file, self.rang_at = {}, data / "quick.jsonl", 0
         self._again = threading.Event()
+        self.place = ""  # the Echo that the last request came from
 
     # What there is to control
 
@@ -594,6 +595,12 @@ class Quick:
 
     def remember(self, devices, change=None):
         self.last, self.last_at, self.change = list(devices) or None, time.monotonic(), change
+
+    def heard_by(self, place):
+        """Which Echo a request came from. "Undo that" in one room must not change what was done from another."""
+        if place != self.place:
+            self.remember([])
+        self.place = place
 
     def begin(self):
         """A request is going to the model: until it is done, nothing earlier is "the last change"."""

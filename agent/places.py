@@ -73,6 +73,8 @@ def _hours(text: str, day: int) -> list[tuple[int, int]] | None:
 
 
 def _clock(minutes: int) -> str:
+    if home_settings.CLOCK_24:
+        return f"{minutes // 60 % 24:02}:{minutes % 60:02}"
     return "midnight" if minutes % 1440 == 0 else f"{datetime(2000, 1, 1) + timedelta(minutes=minutes % 1440):%I:%M %p}".lstrip("0").replace(":00", "")
 
 
@@ -164,5 +166,5 @@ def find_places(what: str, which: str = "", city: str = "") -> str:
             ranked = [p for p in ranked if p[0] == ranked[0][0]]
     lines = [f"{label}, {miles:.0f} miles away: {_open(hours, now)}." if miles >= 1 else f"{label}, under a mile away: {_open(hours, now)}."
              for *_, miles, label, hours in ranked[:4]]
-    return (f"MAP LISTINGS, for {now:%A %B %d, %I:%M %p}. {note}Holiday hours aren't included. "
+    return (f"MAP LISTINGS, for {now:%A %B %d}, {_clock(now.hour * 60 + now.minute)}. {note}Holiday hours aren't included. "
             "Answer with the time asked for; don't tell the user to check it themselves.\n" + "\n".join(lines))

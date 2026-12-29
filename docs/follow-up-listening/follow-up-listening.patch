@@ -1,0 +1,67 @@
+diff --git a/src/hassmic/core.h b/src/hassmic/core.h
+index 283dcb9..743c571 100644
+--- a/src/hassmic/core.h
++++ b/src/hassmic/core.h
+@@ -126,6 +126,7 @@ int  core_mic_denoise(int set);                 /* noise reduction on what the p
+ void core_pipeline_finish(void);
+ int  core_follow_up(void);                       /* the pipeline being started answers a question: no wake word stage, even with -w remote */
+ void core_restart_after(void);                  /* start another pipeline once the current one has finished */
++int  core_listen_again(void);                   /* lock held: start one now, from rest, without the wake word; 1: it listens */
+ int  core_wake_run_ended(int failed);            /* lock held: a run ended during a reply; 1: the one that only listened for the wake word */
+ void core_wake_clip_outcome(const char *event);   /* lock held: what Home Assistant said of this run's own wake word, onto its clip (wakeclip.h) */
+ void core_run_over(void);                        /* lock held: the run has ended while its reply is (about to be) spoken; with -w remote the wake word may cut it */
+diff --git a/src/hassmic/main.c b/src/hassmic/main.c
+index 23d22ac..274b8f8 100644
+--- a/src/hassmic/main.c
++++ b/src/hassmic/main.c
+@@ -1971,6 +1971,19 @@ static void trigger(int touch, uint64_t from)
+     pthread_mutex_unlock(&core_lock);
+ }
+ 
++/* Lock held.  The client asks for another request now, its reply played to the end: no wake word, as a follow-up
++ * (Wyoming's continue-conversation).  Only from rest: a wake word or the button since then has the Echo already, and
++ * -w remote's stream is a run of its own.  Not over a ringing timer or a call, not muted.  The ring alone shows it, no
++ * sound: it may come after every reply.  1: it listens */
++int core_listen_again(void)
++{
++    if (state != IDLE || atomic_load(&streaming) || !core_local_wake || !connected || !satellite_running) return 0;
++    if (core_muted() || atomic_load(&alarm_on) || call_was != CALL_IDLE) return 0;
++    LOGT(LOG_REQUESTS, "the client goes on listening\n");
++    pipeline_start(0, PLUGIN_REQ_FOLLOW_UP);
++    return 1;
++}
++
+ /* "<wake word>, stop" to music (Sendspin, a phone over Bluetooth): paused as the action button does, which resumes it.
+  * Lock held (Sendspin's adm_lock nests inside core_lock, as for the volume).  1 = something played and was paused */
+ static long long music_stopped_ms;                  /* core_lock: when a stop last paused music */
+diff --git a/src/hassmic/proto_wyoming.c b/src/hassmic/proto_wyoming.c
+index 0bd857c..d9dbee2 100644
+--- a/src/hassmic/proto_wyoming.c
++++ b/src/hassmic/proto_wyoming.c
+@@ -14,6 +14,7 @@
+ #define TTS_RATE 22050      /* assumed when audio-start carries no rate */
+ 
+ static int client = -1;
++static int again;           /* lock held: the run being started is the one continue-conversation asked for */
+ 
+ static void send_event(const char *type, const char *data, const void *payload, size_t len)
+ {
+@@ -26,7 +27,7 @@ static void start(void)
+     char data[256];
+     snprintf(data, sizeof data,
+              "{\"start_stage\":\"%s\",\"end_stage\":\"tts\",\"restart_on_end\":false%s}",
+-             core_local_wake ? "asr" : "wake", core_local_wake ? ",\"wake_word_name\":\"alexa\"" : "");
++             core_local_wake ? "asr" : "wake", again ? ",\"follow_up\":true" : core_local_wake ? ",\"wake_word_name\":\"alexa\"" : "");
+     send_event("run-pipeline", data, NULL, 0);
+ }
+ 
+@@ -64,6 +65,9 @@ static void handle(const struct wy_event *ev)
+     else if (!strcmp(t, "describe")) send_info();
+     else if (!strcmp(t, "run-satellite")) { LOGT(LOG_NETWORK, "satellite: running\n"); core_link(1, 1); }
+     else if (!strcmp(t, "pause-satellite")) core_link_pause();
++    /* Ours, not Wyoming's: listen again without the wake word, sent once the reply's last "played" is in.  The run it
++     * starts says "follow_up"; none starts when the Echo is busy, muted or ringing (core_listen_again) */
++    else if (!strcmp(t, "continue-conversation")) { again = 1; core_listen_again(); again = 0; }
+     /* Home Assistant's wake word (-w remote): as ESPHome's WAKE_WORD_END, what the Echo does on one of its own (the
+      * sound, the ring, listening mode) and where a request begins, a plugin's copy with it (core_remote_wake).  Until
+      * a review of b294fa0 (M3) only the state: no copy under Wyoming, and the transcript went to the last request's

@@ -37,7 +37,7 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
 | `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |
 | `voice/speech.py` | Hearing, end of turn, the voice, pronunciation fixes |
-| `voice/echo.py` | The Echo Dot connection and follow-up listening |
+| `voice/echo.py` | The connection to each Echo, follow-up listening, and which Echo answers (`nearest()`) |
 
 ## Changing the rules
 
@@ -71,10 +71,10 @@ Run the tests from `voice`:
 |---|---|
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
-| `tests/test_live.py` | No |
+| `tests/test_live.py`, `tests/test_times.py` | No |
 | `tests/test_tts.py`, then `tests/test_listen.py` | No. The first makes the clips that the others use |
 | `tests/test_tools.py model` | Yes |
-| `tests/test_echo.py talking` (also `trouble`, `followup`, `alerts`) | Yes |
+| `tests/test_echo.py talking` (also `trouble`, `followup`, `alerts`, `two`, `nearest`) | Yes |
 | `tests/test_server.py` | Yes |
 
 After any change, run at least the first two. After changing a prompt or a tool's description, run `test_tools.py model` too. The model

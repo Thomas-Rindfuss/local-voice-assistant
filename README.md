@@ -3,7 +3,7 @@
 A voice assistant that runs on your own Windows PC. Speech recognition, the language model, the voice and the device
 control are all local. Only weather, web search, local business lookup and Google (if you connect it) use the internet.
 
-You can talk to it through a [web page](#the-web-page) on your PC, or through an Echo Dot running
+You can talk to it through a [web page](#the-web-page) on your PC, or through one or more Echo Dots running
 [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist).
 
 ## What it does
@@ -11,6 +11,8 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through an
 - **Simple commands skip the language model.** "Set the kitchen to 50% and turn off the bedroom lights" is understood by
   strict rules in `agent/quick.py`. Anything they can't read with certainty goes to the model.
 - **Follow-ups:** "now set them to 20%", "and the bedroom as well", "no, the bedroom" and "undo that".
+- **Several Echos, one assistant:** put one in each room. If more than one hears you, only the one that hears you most
+  clearly answers. See [how it decides](#several-echos).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
 - Read-only Gmail and Google Calendar. **Not yet tested with a real Google account.**
@@ -69,7 +71,7 @@ You talk and listen through the Echo Dot or the web page. The thinking happens o
 | **5. Reasoning by code** | Strict rules try to understand the sentence. See below | `agent/quick.py` |
 | **6. Fallback to the model** | If the rules aren't certain, a Strands agent asks Muse Glimmer 1.5 | `agent/home_agent.py` |
 | **7. Tools** | Tools do the actual work: switch a light, set a timer, check the weather. Lights, fans and timers work the same way whether invoked by the rules or the agent | `agent/` |
-| **8. Text to speech (TTS)** | The text is first prepared for speaking: "50%" becomes "50 percent", and a word the voice gets wrong can be respelled. So far that is only "live": in "the stream is live" it is sent as "lyve", to rhyme with "five", while "I live here" is left alone. The reply is **streamed in sentence-sized chunks**: Pocket TTS starts on the first sentence while the model is still writing the next, and its audio is sent as it is made. This keeps the *time to first audio* short, so a long answer starts about as soon as a short one | `voice/speech.py` |
+| **8. Text to speech (TTS)** | The text is first prepared for speaking: "50%" becomes "50 percent", clock times are written out ("11:09 PM" becomes "eleven oh nine PM"), and a word the voice gets wrong can be respelled. So far that is only "live": in "the stream is live" it is sent as "lyve", to rhyme with "five", while "I live here" is left alone. The reply is **streamed in sentence-sized chunks**: Pocket TTS starts on the first sentence while the model is still writing the next, and its audio is sent as it is made. This keeps the *time to first audio* short, so a long answer starts about as soon as a short one | `voice/speech.py` |
 | **9. Follow-up** | The Dot listens for 5 more seconds without the wake word, if it has [our change](#follow-up-listening). Saying the wake word during a reply interrupts it | `voice/echo.py` |
 
 The speech models run on the processor, which leaves the graphics card to the language model.
@@ -144,7 +146,7 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | `web_search.py` | Call a web service with a key and mark the results as untrusted. The simplest one to start with | Nothing |
 | `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
 | `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
-| `timers.py` | Keep a list that survives a restart | Nothing |
+| `timers.py` | Keep a list that survives a restart | `home_settings.py` |
 | `google_tools.py`, `connect_google.py` | Sign in to Google and read email and calendars | `timers.py`, `windows_crypt.py` |
 | `hue.py` | Pair with a Hue bridge and control it locally | `names.py`, `journal.py`, `windows_crypt.py`, `home_settings.py` |
 | `lights.py` | Put two makes of light behind one tool | `hue.py`, `kasa.py`, `names.py` |
@@ -154,6 +156,7 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 
 Timers don't wait for you to say something. `voice/alerts.py` checks twice a second, waits for a quiet moment so it doesn't
 talk over you, then plays a chime and says what is due, on the Dot or else on the open web page.
+With several Echos, a timer rings on the one where you set it, and a reminder is said on all of them.
 A timer is said three times and a reminder twice, unless you say the wake word or press the Dot's button first.
 
 ### Follow-up listening
@@ -171,8 +174,9 @@ word or you press the button. The PC has no way to ask it to listen again. Our c
 3. It tells the PC that this is a follow-up (`"follow_up": true` in its `run-pipeline` message), so the PC waits only
    5 seconds for you to speak.
 
-It is about 20 lines of C, in `main.c`, `core.h` and `proto_wyoming.c` under `src/hassmic/`. You have to add it, build
-echo-dot-assist yourself and install that build. An official update would remove it again.
+It is about 20 lines of C, and it is optional. [The patch and its steps](docs/follow-up-listening/README.md) are in this
+repo: you add it to echo-dot-assist, build that yourself and send it to the Dot over Wi-Fi. An official update would remove
+it again.
 
 **When it stops listening:** you say nothing for 5 seconds, you say "thanks" or "that's all", or there have been 10
 follow-ups in a row, so a TV can't keep it going for ever.
@@ -180,6 +184,31 @@ follow-ups in a row, so a TV can't keep it going for ever.
 **Without the change,** the Dot ignores the message, and you say "Hey Jarvis" each time. "And the bedroom as well" still
 works that way, for two minutes after a change. To turn follow-up listening off, put `"follow_up": 0` in
 `voice\echo.json`. The number is how many seconds to listen.
+
+### Several Echos
+
+You can connect more than one Echo. They share one assistant, with the same devices, memory and conversation.
+
+**Which one answers.** When several Echos hear "Hey Jarvis" within 1.5 seconds of each other, the PC takes them to have
+heard the same person and picks one:
+
+1. All of them send what they hear to the PC while you speak.
+2. For each, the PC measures how far your voice stands out from the room's noise, in decibels.
+3. As soon as one of them has heard you finish, the one with the clearest voice is chosen to answer. The others go dark
+   without a sound. The PC measures while you speak, so choosing adds no wait.
+
+Loudness alone wouldn't work: each Echo turns its own microphone up until speech reaches the same level, so a far one
+sounds as loud as a near one, only noisier. The clearest is usually the nearest, but a noisy room counts against an Echo.
+
+**Why the PC decides.** echo-dot-assist can do this between the Echos themselves, but only with Home Assistant, not in the
+Wyoming mode used here. So you don't need to pair the Echos with each other.
+
+**Good to know:**
+- If two people say "Hey Jarvis" to different Echos within 1.5 seconds, only one gets an answer.
+- Only the Echo that answered listens for a follow-up, and "undo that" works on the Echo you gave the command to.
+- So far the choice has been tested only with simulated Echos. Two real Dots have been connected at the same time.
+
+The code is `nearest()` in `voice/echo.py`. To add Echos, see [Connecting things](#connecting-things).
 
 ### Where the time goes
 
@@ -270,6 +299,7 @@ In PowerShell, from this folder:
 | Setting | What it is for |
 |---|---|
 | `latitude`, `longitude`, `city` | Weather and local business lookup. Rounded to about a kilometre before anything is sent |
+| `clock` | `12` for "3:05 PM" or `24` for "15:05". 12 if you leave it out |
 | `hue_one_room` | If all your Hue lights are in one room, its name in the Hue app, so they act as one. Otherwise leave it empty |
 | `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
 | `tuya_client_id`, `tuya_schema` | Your own Tuya app details, for `Connect Fans.cmd` |
@@ -284,7 +314,17 @@ In PowerShell, from this folder:
 - **Web search:** put a [Tavily](https://tavily.com) key in `tavily-key.txt`.
 - **Gmail and Calendar:** run `Connect Google.cmd` and follow its steps. **Neither the sign-in nor reading
   real email and events has been tested with a real account**, so expect that something may need fixing.
-- **Echo Dot:** set the Dot up with [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) in Wyoming mode, choose
+- **Echo Dot (optional):** the [web page](#the-web-page) needs no Echo, so try the assistant there first. Setting up a Dot
+  comes in two parts, and only the first is needed:
+  1. **Unlock it and install echo-dot-assist.** This is the hard part: it takes patience, and it can go wrong. This
+     project has no unlocking steps of its own. Follow
+     [echo-dot-assist's guide](https://github.com/Gamer92000/echo-dot-assist#readme) (there is
+     [one for Windows](https://github.com/Gamer92000/echo-dot-assist/blob/main/docs/WINDOWS.md)), which links to the
+     unlocking thread for each model.
+  2. **Let it listen longer after a reply.** This is an extra for people who are used to building software. Everything else
+     works without it. See [the patch and its steps](docs/follow-up-listening/README.md).
+
+  Once echo-dot-assist is installed, put the Dot in Wyoming mode, choose
   "Hey Jarvis" as its wake word, then create `voice\echo.json` with `{"host": "<address of the Dot>"}`.
   - **Which Echo:** the **Echo Dot 2nd gen (2016)** is the easiest Dot to set up: a micro-USB cable, with no soldering and
     no opening the case. It is also the only one tried with this assistant. echo-dot-assist lists these as working too:
@@ -293,11 +333,16 @@ In PowerShell, from this folder:
 
     Check its [list of supported Echos](https://github.com/Gamer92000/echo-dot-assist#supported-echos) for the exact model
     and firmware before you buy or unlock one. Setting up wipes the Echo, and a failed unlock can leave it unusable.
-    Only unlock an Echo you own, and check that it is allowed where you live. This project has no unlocking tools in it.
+    Only unlock an Echo you own, and check that it is allowed where you live.
+  - **Several Echos:** give each a name, such as its room, in `voice\echo.json`:
+
+    ```json
+    {"echos": [{"name": "Bedroom", "host": "192.168.1.30"}, {"name": "Office", "host": "192.168.1.31"}]}
+    ```
+
+    See [Several Echos](#several-echos) for how it is decided which one answers.
   - **Turn the wake sound off:** on the Dot's settings page (`http://<address of the Dot>:28931`), go to **Voice > Wake
     sound** and choose **Off**. Otherwise the Dot can hear its own tone and treat it as speech.
-  - **Listening again after a reply** needs a small change to echo-dot-assist that isn't in the official version. See
-    [Follow-up listening](#follow-up-listening). Without it, everything else works.
   - **Security:** the link to the Dot has no password or encryption, so keep both on a network you trust and give the Dot
     a fixed address in your router.
 
@@ -328,8 +373,9 @@ tests/test_tts.py            run first: makes the spoken clips the others use
 tests/test_quick.py          the rules
 tests/test_tools.py          the tools; add "model" to test the model's choices
 tests/test_live.py           pronunciation
+tests/test_times.py          clock times written out for the voice
 tests/test_listen.py         speech recognition and end of turn
-tests/test_echo.py talking   also: trouble, followup, alerts
+tests/test_echo.py talking   also: trouble, followup, alerts, two, nearest
 tests/test_server.py         the web page's connection
 ```
 
@@ -344,7 +390,8 @@ There is no support or warranty, and it isn't connected to my employer.
 
 By Thomas Rindfuss. This project's own code is under the [MIT licence](LICENSE).
 
-None of the things below are included here. They are downloaded or used separately, and each has its own licence.
+None of the things below are included here, except that our [patch for echo-dot-assist](docs/follow-up-listening/README.md)
+contains a few lines of it. They are downloaded or used separately, and each has its own licence.
 
 **Data**
 

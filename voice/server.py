@@ -31,6 +31,9 @@ from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import home_agent
+import home_settings
+import speech
+import timers
 from home_agent import build_agent
 from alerts import Alerts
 from echo import EchoLink, load_settings
@@ -57,6 +60,9 @@ sentence as it is. For a specific one, like whether to take an umbrella, answer 
 Never say the words SAY THIS or FACTS.
 What you receive is transcribed speech and may contain mistakes. If a request for a device
 doesn't make sense, ask instead of acting."""
+
+
+speech.CLOCK_24 = home_settings.CLOCK_24
 
 
 class Engines:
@@ -88,12 +94,16 @@ class Engines:
     def transcribe(self, audio):
         return asyncio.get_running_loop().run_in_executor(self.listen_pool, self.transcriber, audio)
 
-    async def ask(self, text, stop, wake_word=False):
+    async def ask(self, text, stop, wake_word=False, place=""):
         """Answer a request, by rule if it is a simple command and otherwise with the model. Yields the agent's events.
 
         The caller holds agent_lock. Without the wake word (a follow-up, or the page), "gym lights off" may be the TV.
+        place is the name of the Echo it was said to, or empty for the page.
         """
         began, quick = time.perf_counter(), self.quick
+        timers.here = place
+        if quick:
+            quick.heard_by(place)
         plan = quick.plan(text, short=wake_word) if quick else None
         if plan is None:
             calls, reply = {}, ""
@@ -410,19 +420,19 @@ async def lifespan(app):
     print("Loading the speech models...", flush=True)
     app.state.engines = await asyncio.to_thread(Engines)
     app.state.current = None
-    echo = link = None
-    if settings := load_settings():
-        print(f"Connecting to the Echo at {settings['host']}...", flush=True)
-        link = EchoLink(app.state.engines, **settings)
-        echo = asyncio.create_task(link.run())
+    links = [EchoLink(app.state.engines, **settings) for settings in load_settings()]
+    for link in links:
+        link.others = [other for other in links if other is not link]
+        print(f"Connecting to {link.name} at {link.host}...", flush=True)
+    echos = [asyncio.create_task(link.run()) for link in links]
     alerts = asyncio.create_task(
-        Alerts(app.state.engines.voice.rate, link, lambda: app.state.current, app.state.engines.quick).run()
+        Alerts(app.state.engines.voice.rate, links, lambda: app.state.current, app.state.engines.quick).run()
     )
     print(f"Ready: http://localhost:{PORT}  (close this window to stop)", flush=True)
     if app.state.open_page:
         webbrowser.open(f"http://127.0.0.1:{PORT}")  # quicker than localhost on Windows
     yield
-    running = [t for t in (alerts, echo) if t]
+    running = [alerts, *echos]
     for task in running:
         task.cancel()
     await asyncio.gather(*running, return_exceptions=True)

@@ -49,8 +49,7 @@ Only read email or the calendar when the user asks about them."""
 def get_time() -> str:
     """Get the current local date and time. Use it for any question about the time, date or day of the week."""
     now = datetime.now().astimezone()
-    hour = now.strftime("%I").lstrip("0")
-    return now.strftime(f"%A, %B {now.day}, %Y, {hour}:%M %p ({now.tzname()})")
+    return now.strftime(f"%A, %B {now.day}, %Y, {timers.clock(now)} ({now.tzname()})")
 
 
 # Strands warns on every turn that it drops old thinking text; that is expected here.

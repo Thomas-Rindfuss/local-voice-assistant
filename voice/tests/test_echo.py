@@ -3,6 +3,8 @@
     python tests/test_echo.py talking      commands, questions, silence, interruptions
     python tests/test_echo.py trouble      dropouts, two requests at once, model off
     python tests/test_echo.py alerts       timers and reminders said unasked
+    python tests/test_echo.py two          two Echos: each its own timers, reminders on both
+    python tests/test_echo.py nearest      two Echos hear the same person: only the nearer one answers
     python tests/test_echo.py followup     listening again after a reply, without the wake word
 
 Needs Muse Glimmer running and the clips in tests/phrases. Doesn't use the web server, and
@@ -60,10 +62,11 @@ class Dot:
         self.queue, self.problems = asyncio.Queue(), []
         self.log, self.heard, self.audio = [], [], bytearray()
         self.link, self.stock, self.follow_ups = None, False, 0
+        self.recorded = None  # frames already recorded when the wake word is recognised. None: all of them
         self.confirms = True  # says when it has finished playing
 
-    def connect(self, engines, follow_up=0):
-        self.link = EchoLink(engines, "127.0.0.1", self.port, follow_up=follow_up)
+    def connect(self, engines, follow_up=0, name="Echo"):
+        self.link = EchoLink(engines, "127.0.0.1", self.port, follow_up=follow_up, name=name)
         return asyncio.create_task(self.link.run())
 
     async def start(self):
@@ -181,7 +184,7 @@ class Dot:
         extra = {"follow_up": True} if follow_up else {"wake_word_name": "alexa"}
         asyncio.create_task(self.send("run-pipeline", {"start_stage": "asr", "end_stage": "tts", **extra}))
         self.mic.extendleft([SILENCE] * 40)  # the Echo's 0.8 s lead-in
-        self.burst = len(self.mic) if self.mic else 0  # what it already recorded goes out at once
+        self.burst = len(self.mic) if self.recorded is None else 40 + self.recorded  # what it already recorded goes out at once
         self.streaming = True
 
     async def microphone(self):
@@ -463,7 +466,7 @@ async def alerts():
 
     engines, dot, link, tools, words, long = await setup()
     GAP_S.update(timer=2, reminder=2)
-    page = asyncio.create_task(Alerts(engines.voice.rate, dot.link, quick=engines.quick).run())
+    page = asyncio.create_task(Alerts(engines.voice.rate, [dot.link], quick=engines.quick).run())
 
     def spoken(after):
         return sum(s == "SPEAKING" for _, s in dot.log[after:])
@@ -540,6 +543,154 @@ async def alerts():
     link.cancel()
 
 
+async def two():
+    import echo
+    from alerts import Alerts, GAP_S
+
+    folder = Path(tempfile.mkdtemp(prefix="echo-two-"))
+    echo.SETTINGS = folder / "echo.json"
+
+    def settings(text):
+        echo.SETTINGS.write_text(text)
+        return [(s["name"], s["host"], s["follow_up"]) for s in echo.load_settings()]
+
+    report("no echo.json: no Echos", echo.load_settings() == [])
+    report("one Echo, as before", settings('{"host": "a"}') == [("Echo", "a", 5)])
+    report("two Echos", settings('{"follow_up": 3, "echos": [{"name": "Kitchen", "host": "a"}, {"host": "b", "follow_up": 0}]}')
+           == [("Kitchen", "a", 3), ("Echo 2", "b", 0)])
+    for bad in ('{"echos": [{"host": "a"}, {"host": "a"}]}', '{"echos": [{"name": "X", "host": "a"}, {"name": "X", "host": "b"}]}',
+                '{"echos": [{"name": "X"}]}', '{"echos": ["a"]}', "oops"):
+        report(f"refused: {bad}", settings(bad) == [])
+
+    engines, a, link, tools, words, long = await setup()
+    b = await Dot().start()
+    links = [link, b.connect(engines, name="Bedroom")]
+    await asyncio.sleep(1)
+    GAP_S.update(timer=2, reminder=2)
+    page = asyncio.create_task(Alerts(engines.voice.rate, [a.link, b.link], quick=engines.quick).run())
+
+    async def say(text):
+        audio = b"".join([x async for x in engines.say(text, threading.Event())])
+        return frames(soxr.resample(np.frombuffer(audio, "<i2").astype(np.float32) / 32768, engines.voice.rate, 16000))
+
+    def rounds(dot, mark):
+        return sum(s == "SPEAKING" for _, s in dot.log[mark:])
+
+    async def over(seconds):
+        """Wait until everything due has been said."""
+        end = time.perf_counter() + seconds
+        while timers.load() and time.perf_counter() < end:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(16)
+
+    done, heard, _ = await b.ask(await say("Set a timer for ten minutes."))
+    items = timers.load()
+    report("a timer knows which Echo it was set on", len(items) == 1 and items[0].get("echo") == "Bedroom", f"{heard!r} {items}")
+    marks = len(a.log), len(b.log)
+    items[0]["at"] = time.time()
+    timers._save(items)
+    await over(20)
+    report("it rings there and not on the other", rounds(b, marks[1]) == 3 and rounds(a, marks[0]) == 0, f"{rounds(a, marks[0])} and {rounds(b, marks[1])} rounds")
+
+    marks = len(a.log), len(b.log)
+    timers._add({"kind": "reminder", "text": "take out the trash", "at": time.time(), "repeat": ""})
+    await over(20)
+    report("a reminder is said on both", (rounds(a, marks[0]), rounds(b, marks[1])) == (2, 2), f"{rounds(a, marks[0])} and {rounds(b, marks[1])} rounds")
+
+    marks = len(a.log), len(b.log)
+    timers._add({"kind": "reminder", "text": "take out the trash and then water all the plants in the garden before it gets dark", "at": time.time(), "repeat": ""})
+    await a.until("SPEAKING", 20, marks[0])
+    await b.until("SPEAKING", 20, marks[1])
+    a.wake()
+    await over(20)
+    report("stopping it on one stops it on both", rounds(a, marks[0]) == 1 and rounds(b, marks[1]) == 1, f"{rounds(a, marks[0])} and {rounds(b, marks[1])} rounds")
+
+    # The other one's timer goes to the Echo that is still there.
+    b.server.close()
+    b.writer.transport.abort()
+    await asyncio.sleep(1)
+    marks = len(a.log), len(b.log)
+    timers._add({"kind": "timer", "text": "tea", "seconds": 60, "at": time.time(), "repeat": "", "echo": "Bedroom"})
+    await over(20)
+    report("rings on the other Echo if its own is away", rounds(a, marks[0]) == 3 and not timers.load(), f"{rounds(a, marks[0])} rounds")
+    report("neither got a message it can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+    for task in (page, *links):
+        task.cancel()
+
+
+async def nearest():
+    """Two Echos hear one person. As on real ones, both bring the voice to the same level, so only the noise differs."""
+    engines, a, link, tools, words, long = await setup(follow_up=2)
+    b = await Dot().start()
+    links = [link, b.connect(engines, follow_up=2, name="Bedroom")]
+    a.link.others, b.link.others = [b.link], [a.link]
+    await asyncio.sleep(1)
+    noise = np.random.default_rng(1)
+
+    async def say(text):
+        audio = b"".join([x async for x in engines.say(text, threading.Event())])
+        return soxr.resample(np.frombuffer(audio, "<i2").astype(np.float32) / 32768, engines.voice.rate, 16000)
+
+    def heard_from(voice, distance_db):
+        voice = np.concatenate([voice, np.zeros(3 * 16000, np.float32)])
+        return frames(voice + noise.normal(0, 0.0008 * 10 ** (distance_db / 20), len(voice)).astype(np.float32))
+
+    async def both(first, second, gap=0.0, wait=30, same=True):
+        marks = [(len(d.log), len(d.heard)) for d in (a, b)]
+        a.recorded, b.recorded = 0, int(gap * 50) if same else 0  # what was said since the wake word is not lost
+        a.wake(first)
+        await asyncio.sleep(gap)
+        b.wake(second)
+        end = time.perf_counter() + wait
+        while time.perf_counter() < end and not any(s == "SPEAKING" for d, m in zip((a, b), marks) for _, s in d.log[m[0]:]):
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1)
+        for dot in (a, b):
+            await dot.until("IDLE", 20, len(dot.log) - 1)
+        await asyncio.sleep(4)  # past the follow-up
+        return ["; ".join(d.heard[m[1]:]) for d, m in zip((a, b), marks)], [
+            [s for _, s in d.log[m[0]:]] for d, m in zip((a, b), marks)]
+
+    time_please, day_please = await say("What time is it?"), await say("What day is it today?")
+    for name, near_a, gap in (("the first is nearer", True, 0), ("the second is nearer", False, 0),
+                              ("the nearer one wakes later", False, 0.6), ("the farther one wakes later", True, 0.6)):
+        near, far = heard_from(time_please, 0), heard_from(time_please, 18)
+        heard, logs = await both(near if near_a else far, far if near_a else near, gap)
+        winner, loser = (0, 1) if near_a else (1, 0)
+        report(name, "time" in heard[winner].lower() and not heard[loser], f"{heard}")
+        report("  the other goes dark without a word", "SPEAKING" not in logs[loser] and logs[loser][-1] == "IDLE"
+               and "asked to continue" not in logs[loser], f"{logs[loser]}")
+        report("  and only the one that answered listens on", logs[winner].count("asked to continue") == 1, f"{logs[winner]}")
+
+    # A very short request can be over before the other Echo has even recognised the wake word.
+    a.recorded = b.recorded = None
+    marks = len(a.heard), len(b.heard), len(b.log)
+    a.wake(heard_from(time_please, 0))
+    await asyncio.sleep(1.0)
+    b.wake(heard_from(time_please, 18))
+    await b.until("IDLE", 10, marks[2])
+    await a.quiet(0)
+    await asyncio.sleep(4)
+    report("the other wakes when one is answering already", len(a.heard) == marks[0] + 1 and len(b.heard) == marks[1]
+           and "SPEAKING" not in [s for _, s in b.log[marks[2]:]], f"{a.heard[marks[0]:]} {b.heard[marks[1]:]}")
+
+    # One that heard no speech must not hold the other back, and neither must one that is away.
+    heard, _ = await both(heard_from(time_please, 0), heard_from(np.zeros(16000, np.float32), 18))
+    report("the other heard only noise", "time" in heard[0].lower() and not heard[1], f"{heard}")
+    heard, _ = await both(heard_from(time_please, 0), heard_from(day_please, 0), gap=2.0, wait=40, same=False)
+    await asyncio.sleep(6)
+    report("two people, two seconds apart: both are answered", len(a.heard) and b.heard and "day" in b.heard[-1].lower()
+           and "time" in heard[0].lower(), f"{heard[0]!r} and {b.heard[-1:]}")
+    b.server.close()
+    b.writer.transport.abort()
+    await asyncio.sleep(1)
+    done, heard, _ = await a.ask(heard_from(time_please, 18))
+    report("the only one left answers, however far", done and "time" in heard.lower(), f"{heard!r}")
+    report("neither got a message it can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+    for task in links:
+        task.cancel()
+
+
 def _keep_count(link):
     """Start listening as if this were the tenth follow-up in a row."""
     original = link.start_listening
@@ -552,6 +703,6 @@ def _keep_count(link):
 
 
 if __name__ == "__main__":
-    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts}[sys.argv[1]]
+    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest}[sys.argv[1]]
     asyncio.run(asyncio.wait_for(part(), 200))
     print(f"{failures} failed", flush=True)

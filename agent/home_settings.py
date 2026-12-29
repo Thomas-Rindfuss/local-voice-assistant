@@ -39,4 +39,5 @@ HUE_ONE_ROOM = str(_found.get("hue_one_room") or "").strip()
 DEVICE_NETWORK = str(_found.get("device_network") or "").strip()
 TUYA_CLIENT_ID = str(_found.get("tuya_client_id") or "").strip()
 TUYA_SCHEMA = str(_found.get("tuya_schema") or "").strip()
+CLOCK_24 = str(_found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
 NO_HOME = "The home location isn't set up. Ask which town they mean, or tell the user to fill in settings.json."
