@@ -13,11 +13,12 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
 - **Follow-ups:** "now set them to 20%", "and the bedroom as well", "no, the bedroom" and "undo that".
 - **Several Echos, one assistant:** put one in each room. If more than one hears you, only the one that hears you most
   clearly answers. See [how it decides](#several-echos).
-- **Voice profiles, if you want them:** it can tell who is speaking to an Echo, and give each person their own conversation
-  and memory. See [Voice profiles](#voice-profiles).
+- **Voice profiles (experimental, optional):** it can tell who is speaking to an Echo, and give each person their own conversation
+  memory, email and calendar. See [Voice profiles](#voice-profiles).
+- **Routines:** a few steps that run when you say a phrase, or at a set time. See [Routines](#routines).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
-- Read-only Gmail and Google Calendar. **Not yet tested with a real Google account.**
+- Read-only Gmail and Google Calendar.
 - `agent/guard.py` blocks device control for the rest of a request once the model has read an email, the calendar or anything
   from the web.
 
@@ -126,12 +127,20 @@ may do this several times for one request.
 | Weather | Open-Meteo | Yes |
 | Local business lookup: what is nearby and when it is open | OpenStreetMap | Yes |
 | Web search | Tavily | Yes |
-| Email and calendar, read-only (not yet tested with a real account) | Google | Yes |
+| Email and calendar, read-only | Google | Yes |
+| What your shipping emails say about a package | Google | Yes |
 
 - **The guard** (`agent/guard.py`) is there because emails and web pages are written by strangers and could contain
   instructions meant for the model. Once the model has read an email, the calendar, web results or local business results,
-  it can't control devices, set reminders or save memories for the rest of that request. The text is then removed from the conversation. The model's own reply stays, so this lowers
-  the risk but doesn't remove it.
+  it can't control devices, set reminders or save memories for the rest of that request. The text is then removed from the
+  conversation, so "turn on the lights" works again in your next request.
+- **The check for hidden orders** (`agent/screen.py`) decides what may be remembered of an email or the calendar. Once the
+  answer is given, the model gets the text again in a separate request, without tools or your conversation, and looks for text that tries to steer
+  an assistant. If it is clean, a note stays of who the emails were from and their subjects, so you can ask
+  on about them. The email itself is opened again when needed. If not, or if the check doesn't work, that email isn't noted.
+  What the assistant said itself always stays, so if it read hidden orders aloud, those words are still in the conversation. It takes about half a second on an RTX 5080. In a small test with made-up
+  emails it found all 10 with hidden orders and wrongly stopped none of 14 normal ones. It can still miss something, or be
+  fooled, so this lowers the risk but doesn't remove it.
 - **Tools report honestly.** They say "Done" only when the device, or its bridge, accepted the change.
 - **Memory** comes in two kinds, both kept as files in `agent/data/`:
   - **Short-term:** the recent conversation, so "what about tomorrow?" makes sense after a question about the weather.
@@ -151,6 +160,7 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
 | `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
 | `timers.py` | Keep a list that survives a restart | `home_settings.py` |
+| `screen.py` | Ask the model a yes-or-no kind of question in a separate request, with an answer in a fixed form | Nothing |
 | `google_tools.py`, `connect_google.py` | Sign in to Google and read email and calendars | `timers.py`, `windows_crypt.py` |
 | `hue.py` | Pair with a Hue bridge and control it locally | `names.py`, `journal.py`, `windows_crypt.py`, `home_settings.py` |
 | `lights.py` | Put two makes of light behind one tool | `hue.py`, `kasa.py`, `names.py` |
@@ -218,6 +228,11 @@ The code is `nearest()` in `voice/echo.py`. To add Echos, see [Connecting things
 
 ### Voice profiles
 
+> **Experimental.** Voice profiles, and email and calendar for each person, have been tried with only a few people. A recording, or
+> someone who sounds alike, could be taken for you and hear your email. A [routine](#routines) that reads your email at a set time
+> reads it aloud to **whoever is in the room**, without checking any voice. This is **not a security lock**. If that would be a
+> problem in your home, don't connect Google.
+
 **This is optional.** Without a profile, everyone shares one conversation and one memory. As soon as there is a profile, it
 works like this for whoever speaks to an Echo:
 
@@ -226,16 +241,28 @@ works like this for whoever speaks to an Echo:
 | Someone with a profile | Their own, with their own long-term memory, on every Echo |
 | A voice it doesn't know, or isn't sure of | A temporary one on that Echo, never saved and forgotten 60 seconds after its last reply |
 
-Lights, fans, timers and the other tools work for everybody. Email and calendar aren't split by person: there is one Google
-account for the whole assistant.
+Lights, fans, timers and the other tools work for everybody.
+
+**Email and calendar (experimental).** Each person with a profile can connect their own Google account. An Echo then opens only the
+account of the person it recognises, and none for a voice it isn't sure of. Run `Connect Google.cmd` once for each person: it asks
+whose account it is, they sign in themselves, and it shows the address to confirm before it saves anything. The web page can't
+tell who is speaking, so it uses the only account there is, or the one of `page_person` in the [settings](#settingsjson). While
+nobody has connected their own, one account can be shared by everybody.
 
 **To add yourself,** say "Hey Jarvis, set up my voice profile". It asks for your first name, then says "Say after me" with
 14 sentences, half at each of two Echos if you have two. It takes about 3 minutes, and it doesn't do what the sentences say.
 Say "stop" to cancel. To record yours again, say the same thing and give the same name.
 
-**To remove someone,** stop the voice server, then delete their folder in `agent\data\voices`. Their conversation is in
-`agent\data\session\voice-<name>`, their history in `agent\data\history`, and their long-term memory in
-`agent\data\memory\person-<name>`.
+**To remove someone,** stop the voice server and delete all of these:
+
+- their voice: the folder `agent\data\voices\<name>`
+- their Google sign-in and the addresses it remembers: `agent\google\person-<name>.bin` and `contacts-person-<name>.bin`
+- their conversation, history and long-term memory: `agent\data\session\voice-<name>`, `agent\data\history\<name>.jsonl` and
+  `agent\data\memory\person-<name>`
+- their routines: the files in `agent\data\routines` with their name after `person`
+
+If you leave the sign-in, their timed routines go on reading their email. Nobody can record a new voice under that name while it
+is there. Without it, whoever records that name next gets anything else that you left behind.
 
 **How it knows who is speaking:**
 
@@ -244,8 +271,19 @@ Say "stop" to cancel. To record yours again, say the same thing and give the sam
 2. Each request gets a voiceprint too, and is compared with every profile. The score is 1 for identical. This runs while the
    words are being recognised, takes about 0.05 s on the processor, and adds no noticeable wait.
 3. At 0.4 or more it is that person, if they are also clearly ahead of anyone else.
-4. A very short command, such as "lights off", often holds too little voice to be sure. For 60 seconds after a reply, an
-   unclear voice is taken to be the same person, unless it clearly isn't.
+4. A very short sentence, such as "lights off", often holds too little voice to be sure. So a clearly recognised sentence is
+   **trusted for a while**: for 60 seconds after its answer, a short or unclear one on the same Echo counts as the same person.
+
+For example, "Can you check whether I have a delivery date for the sofa yet?" is long enough to recognise you. "Read that to me"
+right after it is not, but it still opens your email. And "turn the lights on" still goes into your own conversation and history.
+
+- Only a clearly recognised sentence starts the 60 seconds again. The short ones in between don't.
+- The time it spends answering doesn't count.
+- A voice that clearly isn't yours ends it at once.
+
+This also means that somebody else can be taken for you just after you spoke, if their sentence is very short, or if they sound
+somewhat like you (a score between `mismatch` and `match`, with nobody else's profile scoring higher). With `same_person_seconds`
+at 0, every sentence has to be recognised by itself.
 
 | Tried with three people on Echo Dots | Score against one person's profile |
 |---|---|
@@ -260,8 +298,77 @@ record again. The limits are [settings](#settingsjson).
 answered is also kept with its date, and the model can search it: "what did I say last week about the trip?" What it said
 about email or the calendar is left out.
 
-**It isn't a lock.** A recording or a similar voice could fool it. Use it to keep a household's conversations apart, not to
-protect secrets. The code is in `voice/who.py` and `agent/history.py`.
+If you have connected a Google account, only a voice that sounds like yours can record your profile again. The code is in `voice/who.py` and `agent/history.py`.
+
+### Email
+
+If you have [connected Google](#connecting-things), you can ask, for example:
+
+- **"Do I have any new email?"** It opens the unread ones of the last three days, without promotions and social updates, and tells you
+  what the ones that matter say.
+- **"Did I get any emails yesterday?"** For a day you name, it goes through all of them, also the ones you have already read.
+- **"What was the delivery one about?"** It finds the email you mean, even if the name was heard a little wrong.
+- **"Do I have any emails from Nina?"** The first time, it looks in your inbox for a sender called Nina and remembers the address. If
+  there are several, it asks which one you mean. "Not that one, Nina Cole" puts it right.
+
+It opens up to 15 emails at once and names the senders of up to 25 more. It can only read: it can't send, delete or mark anything as
+read. The addresses it remembers are in an encrypted file for each account, `agent\google\contacts-*.bin`. Delete the file to make it
+forget them.
+
+**Packages.** "Where's the tent I ordered?" finds the shipping emails of the last 45 days and tells you what the newest one says. There
+is no live tracking: the carriers don't offer programs a free way to look up packages you receive. Their own free email alerts help, if they
+go to the Gmail account you connected: USPS Informed Delivery, UPS My Choice and FedEx Delivery Manager.
+
+### Routines
+
+A routine is a few steps that run when someone says a phrase, or at a set time. Make one by talking:
+
+> "Make a routine called movie time. When I say movie time, set the kitchen to 20 percent and turn off the bedroom lights."
+
+It tells you what the routine would do, and saves it only when you say yes. You can also ask "Do I have a routine that turns the
+lights off at night?" or say "Make it run at 10 PM" and "Delete the movie time routine".
+
+Each routine is a small file in `agent\data\routines`, which you can also edit by hand. A change counts at once:
+
+```json
+{
+  "name": "Good morning",
+  "description": "Turns on the kitchen and gives the day's news",
+  "phrases": ["good morning"],
+  "time": "07:30",
+  "days": "weekdays",
+  "speak_on": "Bedroom",
+  "person": "Ann",
+  "steps": [
+    {"do": "set the kitchen lights to 60 percent"},
+    {"ask": "Sum up the emails that came in overnight, and what is on my calendar today."},
+    {"say": "Have a good day."}
+  ]
+}
+```
+
+| Step | What it does |
+|---|---|
+| `do` | A simple command for lights, fans or timers, carried out by the [rules](#reasoning-by-code-then-by-the-model) |
+| `ask` | A request for the language model, which can use its tools |
+| `say` | Words to say as they are |
+
+Only `name` and `steps` are needed. `days` is `daily`, `weekdays`, `weekends` or a list of days. `speak_on` is an Echo's name, a
+list of names, or `all`. `"on": false` switches it off for now. `person` lets only that person's voice start or change it by
+talking, and Jarvis doesn't tell others what it does. It needs a name with a voice profile.
+
+- **Code decides which routine you mean,** not the model. If a phrase is only nearly right, it asks "Did you mean...?".
+- **A step that fails** doesn't stop the others.
+- **"Undo that"** takes back all the lights and fans of a routine you just started, unless the model used a tool in it.
+- **At a set time,** devices are switched without a word. Only `ask` and `say` are spoken.
+- **If the PC was asleep** or the assistant wasn't running, a routine that is more than 10 minutes late is skipped.
+- **A routine that reads email or the calendar** needs `person` if people have connected their own accounts, and reads only that
+  person's. If you make it by talking, it is filled in for you.
+- **At a set time nobody's voice is checked.** Such a routine reads the email aloud on the Echo in `speak_on`, to whoever is there.
+  Without `speak_on`, it is every Echo. Choose the room with care.
+- **A model that doesn't answer** is given up on after 90 seconds for each `ask` step.
+
+The code is in `agent/routines.py` and `voice/routine_clock.py`.
 
 ### Where the time goes
 
@@ -380,6 +487,7 @@ In PowerShell, from this folder:
 | `hue_one_room` | If all your Hue lights are in one room, its name in the Hue app, so they act as one. Otherwise leave it empty |
 | `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
 | `tuya_client_id`, `tuya_schema` | Your own Tuya app details, for `Connect Fans.cmd` |
+| `page_person` | If several people have connected Google: whose account the web page uses |
 | `voices` | How [voice profiles](#voice-profiles) behave. See below |
 
 Inside `voices`, all optional:
@@ -388,7 +496,7 @@ Inside `voices`, all optional:
 |---|---|---|
 | `match` | 0.4 | The score needed to be recognised, from 0.2 to 0.9. **Raise it** if someone is taken for somebody else. **Lower it** if people with a profile are often not recognised |
 | `mismatch` | 0.25 | Below this score, in at least a second of speech, it decides that somebody else has taken over the conversation. It can't be above `match` |
-| `same_person_seconds` | 60 | How long after a reply an unclear voice is still taken to be the same person |
+| `same_person_seconds` | 60 | How long a clearly recognised sentence is trusted: after its answer, a short or unclear one counts as the same person for this long, also for email and the calendar. 0 to 3600. With 0, every sentence must be recognised by itself |
 | `forget_unknown_seconds` | 60 | How long after its last reply an unknown voice's conversation is forgotten |
 
 To see the scores, look at the voice server's window: it shows one for each request to an Echo, once there is a profile.
@@ -402,8 +510,18 @@ Restart the voice server after changing a setting. If a value makes no sense, it
 - **Tuya fans:** add them to the Smart Life app, then run `Connect Fans.cmd`. It needs a client ID and schema that Tuya
   accepts for this kind of QR sign-in. None is included.
 - **Web search:** put a [Tavily](https://tavily.com) key in `tavily-key.txt`.
-- **Gmail and Calendar:** run `Connect Google.cmd` and follow its steps. **Neither the sign-in nor reading
-  real email and events has been tested with a real account**, so expect that something may need fixing.
+- **Gmail and Calendar:** run `Connect Google.cmd`. The first time, it shows the steps for making a free Google "app" of your
+  own, which takes about 10 minutes. The places where it's easy to go wrong:
+  - **No "Get started" button?** The app's details may be filled in already. Go straight to Clients.
+  - **Publish the app** on the Audience page. While its status is Testing, Google signs you out every 7 days. You don't need
+    to have it verified for your own use.
+  - **Choose Desktop app** as the type, and leave "Use this client for an AI-powered agent" unticked.
+  - **Download the JSON file before you close the window** with the secret, because you can't get it again. Keep it to yourself.
+  - **"Google hasn't verified this app"** is normal when you sign in, because it's your own app. Choose Advanced to go on, and
+    tick both boxes.
+
+  At the end it tests both and says whether they work. It can only read, not send, delete or change anything. This has been
+  tried with one real account. If you use [voice profiles](#voice-profiles), run it once for each person.
 - **Echo Dot (optional):** the [web page](#the-web-page) needs no Echo, so try the assistant there first. Setting up a Dot
   comes in two parts, and only the first is needed:
   1. **Unlock it and install echo-dot-assist.** This is the hard part: it takes patience, and it can go wrong. This
@@ -439,7 +557,8 @@ Restart the voice server after changing a setting. If a value makes no sense, it
 ## Privacy
 
 The sound of your voice is not saved, unless you set up a [voice profile](#voice-profiles): the sentences you repeat for it
-are kept in `agent/data/voices`, on your PC only. A voiceprint is personal data, so ask people before you add them. The text
+are kept in `agent/data/voices`, on your PC only. Recognising people by voice is experimental, and not a security lock: see the
+warning there. A voiceprint is personal data, so ask people before you add them. The text
 of conversations is saved, and with a profile it is kept until you delete it. An unknown voice's conversation isn't saved. The web page listens to everyone in the room while
 it is open and not muted, so let people know.
 
@@ -467,8 +586,9 @@ tests/test_tools.py          the tools; add "model" to test the model's choices
 tests/test_live.py           pronunciation
 tests/test_times.py          clock times written out for the voice
 tests/test_who.py            voice profiles and the history, without sound
+tests/test_routines.py       routines; add "model" to test making them by talking
 tests/test_listen.py         speech recognition and end of turn
-tests/test_echo.py talking   also: trouble, followup, alerts, two, nearest, learn, people
+tests/test_echo.py talking   also: trouble, followup, alerts, two, nearest, learn, people, private, routines
 tests/test_server.py         the web page's connection
 ```
 

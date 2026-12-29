@@ -32,7 +32,7 @@ import numpy as np
 
 import home_settings
 from speech import (
-    CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, WINDOW, Announcements, SentenceSplitter, SpeechDetector, speakable,
+    CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, WINDOW, Announcements, SentenceSplitter, SpeechDetector, Waiting, in_sentences, speakable,
 )
 
 SETTINGS = Path(__file__).resolve().parent / "echo.json"
@@ -43,13 +43,14 @@ REPLY_S = 45  # give up if no reply has started by then
 PING_S, DEAD_S = 5, 15  # the Echo can look connected after dropping off the Wi-Fi
 MAX_HEADER, MAX_PAYLOAD = 64 * 1024, 1 << 20
 MAX_TEXT = 1500  # the Echo drops the connection if a message is over 8 KB
+CUT_S = 0.4  # after the wake word cuts off a reply, how long to wait for the new request before going on speaking
 NEVER_MIND = {"stop", "cancel", "never mind", "nevermind", "be quiet"}
 FOLLOW_UP_S = 5  # how long to listen again after a reply; "follow_up": 0 in echo.json turns it off
 MAX_FOLLOW_UPS = 10  # in a row, so a TV can't keep the conversation going for ever
 LEAD_IN_MS = 800  # the silence the Echo puts in front of every request
 CONVERSATION_OVER = {"thanks", "thank you", "no thanks", "no thank you", "thats all", "thats it", "im good", "goodbye", "bye"}
 SAME_WAKE_S = 1.5  # Echos woken this close together heard the same person
-SAME_PERSON_S = home_settings.VOICES["same_person_seconds"]  # after a reply, an unclear voice is taken to be the same person's for this long
+SAME_PERSON_S = home_settings.VOICES["same_person_seconds"]  # after a clearly recognised voice, an unclear one is the same person's for this long
 SORRY = "Sorry, I can't reach the assistant right now."
 
 log = logging.getLogger("voice.echo")
@@ -104,7 +105,7 @@ class EchoLink:
         self.others = []  # the other Echos, which may hear the same person
         self.woke = None  # when the wake word was heard, or None for a follow-up
         self.took = None  # the wake word it last answered
-        self.person, self.person_at = None, -1e9  # whose voice it heard last, and when that was answered
+        self.person, self.trusted_until = None, 0  # whose voice it heard last, and how long an unclear one is still theirs
         self.requests = 0  # how many times someone has started talking to it
         self.played = asyncio.Event()  # the Echo finished playing the last part
 
@@ -313,7 +314,7 @@ class EchoLink:
             return None
         writer, self.stop, sentences = self.writer, threading.Event(), asyncio.Queue()
         stop = self.stop
-        for sentence in (sound, text, None):
+        for sentence in (sound, *in_sentences(text), None):
             sentences.put_nowait(sentence)
         self.reply = asyncio.create_task(self.speak(sentences, stop, None))
         played = await self.reply
@@ -327,12 +328,14 @@ class EchoLink:
         try:
             if previous:
                 await asyncio.wait([previous])
-            who, person = self.engines.who, None
+            who, person, sure = self.engines.who, None, False
             if who and who.known:
-                current = self.person if following or time.monotonic() - self.person_at < SAME_PERSON_S else None
-                text, (person, found) = await asyncio.gather(
+                current = self.person if time.monotonic() < self.trusted_until else None
+                text, (person, found, sure) = await asyncio.gather(
                     self.engines.transcribe(audio), asyncio.to_thread(who.identify, audio, current))
                 print(f"{self.name} voice: {found}", flush=True)
+                if person != self.person:  # somebody else, or it can't tell any more
+                    self.person, self.trusted_until = person, 0
             else:
                 text = await self.engines.transcribe(audio)
             if who and text.strip():
@@ -343,13 +346,19 @@ class EchoLink:
                         await self.send("continue-conversation")
                     return
             plain = re.sub(r"[^\w\s]", "", text).strip().lower()
-            if not plain or plain in NEVER_MIND or (following and plain in CONVERSATION_OVER):
+            routines = self.engines.routines
+            if not plain or plain in NEVER_MIND or (following and plain in CONVERSATION_OVER and not (routines and routines.match(text))):
+                if routines:
+                    routines.forget(self.name)
                 await self.send("error", {"text": "Nothing to do", "code": "stt-no-text-recognized"})
                 return
             await self.send("transcript", {"text": text[:MAX_TEXT]})
-            self.person = person
+            began = time.monotonic()
             answered = await self.reply_to(text, stop, ended, following)
-            self.person_at = time.monotonic()
+            if sure:
+                self.trusted_until = time.monotonic() + SAME_PERSON_S
+            else:
+                self.trusted_until += time.monotonic() - began  # answering doesn't use up the time
             self.engines.replied(self.name)
             if answered and not stop.is_set() and self.follow_up and self.follow_ups < MAX_FOLLOW_UPS:
                 await self.send("continue-conversation")
@@ -372,7 +381,7 @@ class EchoLink:
 
     async def reply_to(self, text, stop, ended, following=False):
         """Ask the agent and speak its reply. True if the whole reply was played."""
-        sentences, splitter, announcements = asyncio.Queue(), SentenceSplitter(), Announcements()
+        sentences, splitter, announcements = asyncio.Queue(), SentenceSplitter(), Announcements(self.engines.will_look)
 
         def say(found):
             for sentence in found:
@@ -390,9 +399,10 @@ class EchoLink:
                     if "data" in event:
                         say(splitter.add(event["data"]))
                     start = event.get("event", {}).get("contentBlockStart", {}).get("start", {})
-                    if start.get("toolUse"):
+                    if tool := start.get("toolUse"):
                         say(splitter.flush())
-                        announcements.tool_started()
+                        for line in announcements.tool_started(tool["name"]):
+                            sentences.put_nowait(line)
         except Exception:
             log.exception("reply failed")
             failed = True
@@ -409,7 +419,7 @@ class EchoLink:
 
     async def speak(self, sentences, stop, ended):
         """Make the audio for each sentence, while send_parts() sends it. True if it was all played."""
-        ready, news = deque(), asyncio.Event()  # each entry: [audio so far, finished]
+        ready, news = deque(), asyncio.Event()  # each entry: [audio so far, finished, only fills the time]
         sender, before = asyncio.create_task(self.send_parts(ready, news, stop, ended)), []
         while (sentence := await sentences.get()) is not None:
             if isinstance(sentence, bytes):  # a sound to play just before the next sentence
@@ -418,7 +428,7 @@ class EchoLink:
             text = speakable(sentence)
             if not text or stop.is_set():
                 continue
-            entry, before = [deque(before), False], []
+            entry, before = [deque(before), False, isinstance(sentence, Waiting)], []
             ready.append(entry)
             news.set()
             async for audio in self.engines.say(text, stop):
@@ -448,7 +458,7 @@ class EchoLink:
                     size = 0
                     # Sentences that are already made go in the same part, so there are few joins.
                     while ready and ready[0] and (not size or ready[0][1]):
-                        chunks, _ = entry = ready[0]
+                        chunks, _, waiting = entry = ready[0]
                         while chunks or not entry[1]:
                             if not chunks:
                                 await more()
@@ -458,19 +468,24 @@ class EchoLink:
                                 continue
                             if not size:
                                 self.played.clear()
+                                began = time.monotonic()
                                 await self.send("audio-start", sound)
                             if not started:
                                 started = True
-                                limit.reschedule(None)
                                 if ended:
                                     print(f"{self.name} reply started after {time.perf_counter() - ended:.1f} s", flush=True)
+                            if not waiting:
+                                limit.reschedule(None)  # the reply itself has begun
                             size += len(audio)
                             await self.send("audio-chunk", sound, audio)
                         ready.popleft()
                     if size:
+                        lasts = size / 2 / sound["rate"]
                         await self.send("audio-stop")
                         try:
-                            await asyncio.wait_for(self.played.wait(), size / 2 / sound["rate"] + 5)
+                            await asyncio.wait_for(self.played.wait(), lasts + 5)
+                            if time.monotonic() - began < lasts - 0.1:  # cut off: a new request is about to arrive
+                                await asyncio.sleep(CUT_S)
                         except TimeoutError:
                             played = False
                             log.warning("the Echo didn't say it had finished playing")

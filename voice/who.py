@@ -20,6 +20,7 @@ import onnxruntime
 import soundfile
 
 import home_settings
+from history import key_of
 from speech import RATE, WINDOW, SpeechDetector
 
 MODEL = Path(__file__).resolve().parent / "models" / "voxceleb_resnet34_LM.onnx"
@@ -50,7 +51,9 @@ def plain(text):
 
 
 class Voices:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, protected=lambda name: False):
+        """protected: whether a name can only be recorded again by the same voice, because it opens someone's email."""
+        self.protected = protected
         self.folder, self.lock, self.lesson = folder, threading.Lock(), None
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = 2
@@ -89,16 +92,16 @@ class Voices:
         return found / np.linalg.norm(found), seconds
 
     def identify(self, audio, current=None):
-        """(name, or None if it isn't sure, and a line for the log). `current` spoke to this Echo just before, so a short or
+        """(name, or None if it isn't sure, a line for the log, and whether this sentence alone was enough). `current` spoke to this Echo just before, so a short or
         unclear sentence is taken to be from them, unless it clearly isn't."""
         found, seconds = self.print_of(audio)
         alike = {} if found is None else {name: float(found @ known) for name, known in self.known.items()}
-        name, ranked = None, sorted(alike.items(), key=lambda a: -a[1])
+        name, sure, ranked = None, False, sorted(alike.items(), key=lambda a: -a[1])
         if ranked and ranked[0][1] >= SURE and (len(ranked) == 1 or ranked[0][1] - ranked[1][1] >= LEAD):
-            name = ranked[0][0]
-        elif current in self.known and not (seconds >= OTHER_S and alike.get(current, 0) < OTHER):
+            name, sure = ranked[0][0], True
+        elif current in self.known and not (seconds >= OTHER_S and (alike.get(current, 0) < OTHER or ranked[0][1] > alike[current])):
             name = current
-        return name, f"{seconds:.1f} s of speech, " + (", ".join(f"{n} {v:.2f}" for n, v in ranked) or "too short") + f" -> {name or 'not sure'}"
+        return name, f"{seconds:.1f} s of speech, " + (", ".join(f"{n} {v:.2f}" for n, v in ranked) or "too short") + f" -> {name or 'not sure'}", sure
 
     # ---- learning a voice ----
 
@@ -145,7 +148,10 @@ class Voices:
         if not NAME.fullmatch(name) or len(name) > 30:
             return "Sorry, I didn't get that. Please say just your first name.", True
         name = " ".join(w[0].upper() + w[1:] for w in name.split())
-        name = next((k for k in self.known if k.lower() == name.lower()), name)
+        name = next((k for k in self.known if key_of(k) == key_of(name)), name)  # "Ann Marie" is Ann-Marie: they share their files
+        if name not in self.known and self.protected(name):  # the account of someone whose voice was removed
+            self._drop()
+            return f"There is still a Google account for {name} on the PC. It has to be removed there first, so nothing was saved.", False
         self.lesson.update(stage="confirm", name=name)
         return f"I already know {name}'s voice. Shall I record it again?" if name in self.known else f"{name}. Is that right?", True
 
@@ -183,6 +189,9 @@ class Voices:
         if saved < ENOUGH:
             self._drop()
             return "Sorry, I couldn't hear enough of those clearly, so nothing was saved. Please try again somewhere quieter.", False
+        if self.protected(name) and not (name in self.known and self._same(name)):
+            self._drop()
+            return f"That doesn't sound like {name}, so I kept the voice I already had.", False
         old = self.folder / name
         if old.exists():  # they agreed to record it again
             shutil.rmtree(old)
@@ -190,6 +199,16 @@ class Voices:
         self.lesson = None
         self.load()
         return f"That's everything. Thank you, {name}. I'll know your voice from now on.", False
+
+    def _same(self, name):
+        """Whether the new recordings are the voice that is already known by this name, and nobody else's."""
+        prints = [self.print_of(soundfile.read(f, dtype="float32")[0])[0] for f in (self.folder / ".new").glob("*.wav")]
+        if not (prints := [p for p in prints if p is not None]):
+            return False
+        new = np.mean(prints, axis=0)
+        new /= np.linalg.norm(new)
+        alike = {k: float(new @ known) for k, known in self.known.items()}
+        return alike[name] >= SURE and all(alike[name] - v >= LEAD for k, v in alike.items() if k != name)
 
     def _next(self, first=""):
         self.lesson["at"] = time.monotonic()

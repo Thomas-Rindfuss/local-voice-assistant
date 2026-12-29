@@ -663,7 +663,13 @@ class Quick:
                 return actions
             # "And the gym to 20 percent" needs no verb just after a change.
             short = short or bool(re.match(r"\s*(and|also)\b", text, re.I))
-        actions = parse(text, self.names, last, short)
+        return self._checked(parse(text, self.names, last, short))
+
+    def alone(self, text: str) -> list | None:
+        """The same for a step of a routine, which can't mean anything that was said before."""
+        return self._checked(parse(text, self.names))
+
+    def _checked(self, actions: list | None) -> list | None:
         named = {a[1] for a in actions or [] if a[0] == "device"}
         if len(named) > 1 and any(d.zone for d in named):
             return None  # a zone may share lights with a room, and they would be changed twice

@@ -110,10 +110,10 @@ class Voice:
 _LIVE = re.compile(
     r"""(?P<before>\b(?:is|are|was|were|be|been|being|go|goes|going|gone|went|stay|stays|as|or|not|now|already|currently
           |fully|back|again|a|the|its|our|your|their|any|broadcast|aired|airing|performed|recorded|stream|streams
-          |streamed|streaming)\s+|['’](?:s|m|re)\s+)live\b
+          |streamed|streaming|(?:track|follow|watch|see|check|show|stream)(?:s|ing|ed)?\s+(?:it|them|that|this))\s+|['’](?:s|m|re)\s+)live\b
       |\blive(?=[ -](?:music|stream|show|data|update|feed|video|audio|event|broadcast|coverage|score|traffic|weather
           |radar|wire|concert|performance|chat|camera|view|tv|television|sport|version|demo|album|recording|session
-          |audience|game|status|information|info|result|system|server|connection|link|site|website|action|news|report)
+          |audience|game|status|tracking|location|information|info|result|system|server|connection|link|site|website|action|news|report)
           (?:s|es|ing|ed)?\b)
       |\blive(?=\s+(?:on\s+(?:air|tv|television|stage|youtube|twitch)|from)\b)""",
     re.IGNORECASE | re.VERBOSE,
@@ -199,8 +199,31 @@ class SentenceSplitter:
         return [rest] if rest else []
 
 
+def in_sentences(text):
+    """Only a long text, so that its first words don't have to wait for the rest."""
+    splitter = SentenceSplitter()
+    return splitter.add(text) + splitter.flush() if len(text) > 200 else [text]
+
+
+# Said while a slow tool works, so that there is no long silence. Short: it has to be over before the answer is ready.
+WAITING = {
+    "check_email": "Let me go through your emails.",
+    "read_email": "Let me open that email.",
+    "track_package": "Let me look for the shipping email.",
+    "web_search": "Let me look that up.",
+    "find_places": "Let me look that up.",
+}
+
+
+class Waiting(str):
+    """A line that only fills the time, and isn't the reply yet."""
+
+
 class Announcements:
     """Leave out "I'll check that for you."-style lines the model says just before using a tool.
+
+    For a slow tool there is a short line of our own instead, once in a reply. It is spoken while the tool works, so it
+    doesn't hold up the answer. The model's own line comes too irregularly for that, and may guess what the tool will find.
 
     Only a reply's first sentence, and only one that sounds like an announcement, is held back: dropped if a tool
     starts next, spoken as soon as anything else follows. Every other sentence passes through at once.
@@ -211,8 +234,10 @@ class Announcements:
         r"turning|switching|setting|starting|opening|closing|adjusting|"
         r"one moment|just a (moment|second)|give me a (moment|second))\b", re.I)
 
-    def __init__(self):
-        self._held, self._first = [], True
+    def __init__(self, will_look=lambda name, before: True):
+        """will_look: whether that tool will really look something up, given the names of those used before it."""
+        self._held, self._first, self._spoke = [], True, False
+        self._will_look, self._used = will_look, set()
 
     def add(self, sentence):
         if self._first:
@@ -220,12 +245,20 @@ class Announcements:
             if self._SOUNDS_LIKE.match(sentence.strip()):
                 self._held = [sentence]
                 return []
+            self._spoke = True
             return [sentence]
-        out, self._held = self._held + [sentence], []
+        out, self._held, self._spoke = self._held + [sentence], [], True
         return out
 
-    def tool_started(self):
+    def tool_started(self, name=""):
+        """What to say while this tool works, if anything."""
         self._held, self._first = [], True  # the text after the tool may announce the next one
+        before = set(self._used)
+        self._used.add(name)
+        if self._spoke or name not in WAITING or not self._will_look(name, before):
+            return []
+        self._spoke = True
+        return [Waiting(WAITING[name])]
 
     def flush(self):
         out, self._held = self._held, []

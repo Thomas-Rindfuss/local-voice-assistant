@@ -38,7 +38,7 @@ def _voices(found: dict) -> dict:
     usual = {
         "match": (0.4, 0.2, 0.9),  # at least this alike: it is that person. Higher is stricter
         "mismatch": (0.25, 0.0, 0.9),  # less alike than this: someone else has taken over
-        "same_person_seconds": (60, 0, 3600),  # after a reply, an unclear voice is taken to be the same person's
+        "same_person_seconds": (60, 0, 3600),  # after a clearly recognised voice, an unclear one is the same person's
         "forget_unknown_seconds": (60, 5, 86400),  # after its last reply, an unknown voice's conversation is forgotten
     }
     given = found.get("voices") or {}
@@ -65,6 +65,7 @@ HUE_ONE_ROOM = str(_found.get("hue_one_room") or "").strip()
 DEVICE_NETWORK = str(_found.get("device_network") or "").strip()
 TUYA_CLIENT_ID = str(_found.get("tuya_client_id") or "").strip()
 TUYA_SCHEMA = str(_found.get("tuya_schema") or "").strip()
+PAGE_PERSON = str(_found.get("page_person") or "").strip()  # whose Google account the web page uses, if there are several
 CLOCK_24 = str(_found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
 VOICES = _voices(_found)
 NO_HOME = "The home location isn't set up. Ask which town they mean, or tell the user to fill in settings.json."

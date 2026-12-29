@@ -4,36 +4,65 @@ Such text is written by other people, and could try to give the agent orders. On
 the rest of that request can only use tools that can't do harm: it can't control the home, save memories,
 set reminders, or send what it read out in a web search.
 
-When the request ends, that text is taken out of the conversation, before it is saved. So the next request starts fresh.
-The agent's own reply stays: it could still carry something over, so this lowers the risk and doesn't remove it.
+When the request ends, that text is taken out of the conversation, before it is saved. So the next request starts fresh,
+and can switch the lights again. After email or the calendar, a separate check (screen.py) then looks for hidden orders:
+
+    clean        a note stays of who it was from and its subject, so that the user can ask on about it
+    suspicious   it isn't in the note
+
+What the assistant itself said is never checked or taken out: that wiped good answers too often. So if it repeats such orders
+aloud, those words stay in the conversation.
+A check like that can miss something, so this lowers the risk and doesn't remove it.
 """
 
+import google_tools
 from strands.hooks import AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, HookProvider
 
-PRIVATE = {"check_email", "read_email", "get_calendar", "search_history"}  # past replies can repeat outside text
+PRIVATE = {"check_email", "read_email", "track_package", "get_calendar", "search_history"}  # past replies can repeat outside text
 PUBLIC = {"web_search", "find_places"}
 ALWAYS = PRIVATE | {"get_time", "get_weather", "set_timer", "list_timers"}
-REMOVED = "(Removed after that request. Use the tool again if this is needed.)"
+REMOVED = "(Removed after that request. If the user asks about any of it, use the tool again to look it up. Don't say you don't have it.)"
+KEPT = "(The text was removed after that request. "
 
 
 class OutsideTextGuard(HookProvider):
-    def __init__(self):
-        self.read = set()
+    def __init__(self, suspicious=None):
+        """suspicious: gives the numbers of the texts that try to give orders. Without it, no note is kept."""
+        self.read, self.suspicious = set(), suspicious
 
     def register_hooks(self, registry, **kwargs):
         registry.add_callback(BeforeInvocationEvent, self.fresh)
-        registry.add_callback(AfterInvocationEvent, self.fresh)
+        registry.add_callback(AfterInvocationEvent, self.finished)
         registry.add_callback(AfterToolCallEvent, self.after)
         registry.add_callback(BeforeToolCallEvent, self.before)
 
+    async def finished(self, event):
+        read, messages = google_tools.taken(), event.agent.messages
+        cut_short = getattr(getattr(event, "result", None), "stop_reason", "cancelled") == "cancelled"
+        self.fresh(event)
+        if not read or not self.suspicious:
+            return
+        began = next((i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"
+                      and any("text" in part for part in messages[i]["content"])), 0)
+        bad = set(range(len(read))) if cut_short else await self.suspicious([text for _, text in read])
+        heads = [head for i, (head, _) in enumerate(read) if head and i not in bad]
+        results = [part["toolResult"] for m in messages[began:] for part in m["content"]
+                   if "toolResult" in part and part["toolResult"]["content"] == [{"text": REMOVED}]]
+        if heads and results:
+            results[-1]["content"] = [{"text": f"{KEPT}What it had: {'. '.join(heads)}. You no longer know what these say or what "
+                                             "was ordered, so don't describe or guess it: "
+                                             "to say anything about one, first open it again with read_email, or track_package for a package.)"}]
+
     def fresh(self, event):
         self.read.clear()
+        google_tools.learning(True)
         outside = set()
         for message in event.agent.messages:
             for part in message["content"]:
                 if (use := part.get("toolUse")) and use["name"] in PRIVATE | PUBLIC:
                     outside.add(use["toolUseId"])
-                elif (result := part.get("toolResult")) and result["toolUseId"] in outside:
+                elif (result := part.get("toolResult")) and result["toolUseId"] in outside \
+                        and not (result["content"] and result["content"][0].get("text", "").startswith(KEPT)):
                     result["content"] = [{"text": REMOVED}]
 
     def after(self, event):
@@ -43,10 +72,17 @@ class OutsideTextGuard(HookProvider):
     def before(self, event):
         if not self.read:
             return
+        google_tools.learning(False)
         name, private = event.tool_use["name"], self.read & PRIVATE
         allowed = name in ALWAYS or (name in PUBLIC and not private)
         if name == "get_weather" and private and (event.tool_use.get("input") or {}).get("place"):
             allowed = False  # the place name goes to the weather service
+        if name == "set_timer" and (event.tool_use.get("input") or {}).get("label"):
+            allowed = False  # the label is kept and said aloud later
+        if name == "check_email" and (event.tool_use.get("input") or {}).get("which"):
+            allowed = False  # an email mustn't decide whose address is remembered
+        if name == "track_package" and (event.tool_use.get("input") or {}).get("number"):
+            allowed = False  # nor what is sent to a carrier. It still finds the numbers in the emails by itself
         if not allowed:
             event.cancel_tool = ("Not allowed in the same request as reading email, the calendar, the web or past conversations. "
                                  "Tell the user to ask for it separately.")

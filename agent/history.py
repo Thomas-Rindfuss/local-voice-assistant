@@ -21,6 +21,11 @@ def _words(text: str) -> set:
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[^\W_]+", text.lower())}
 
 
+def key_of(person: str) -> str:
+    """What a person's files are called. Two names with the same key are the same person."""
+    return "".join(c if c.isalnum() else "-" for c in person.lower())
+
+
 class History:
     def __init__(self, file: Path):
         self.file = file

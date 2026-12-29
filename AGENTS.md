@@ -19,7 +19,12 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 - **Say "Done" only when the device confirmed it,** and "Nothing changed" otherwise. The model repeats what a tool says.
 - **Text from outside is untrusted.** After a tool has read email, the calendar, the web or map listings, `agent/guard.py` blocks device
   control, reminders and memory for the rest of that request. A new tool is blocked there by default. Add it to `ALWAYS` only if it can do no harm.
+- **What is remembered of an email** goes through `agent/screen.py` first. If that check fails, remember nothing. It can miss things, so
+  never loosen the guard because of it.
 - **Send as little as possible to outside services.** The home location is rounded in `agent/home_settings.py`; never send an address.
+- **Whose email it is:** voice profiles and accounts per person are experimental. `google_tools.account()` decides which account a
+  request may read. When in doubt it must refuse. Never call it a security lock in the docs.
+- **Lines spoken while waiting** are in `WAITING` in `voice/speech.py`. They play while the tool works. Keep them shorter than the lookup.
 - Leave the web page on `127.0.0.1`. It has no login.
 
 ## Where things are
@@ -39,6 +44,7 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `voice/speech.py` | Hearing, end of turn, the voice, pronunciation fixes |
 | `voice/who.py` | Voice profiles: whose voice it is, and learning one. Without a profile nothing may change |
 | `agent/history.py` | What each person with a profile said and was told, and the tool to search it |
+| `agent/routines.py`, `voice/routine_clock.py` | Routines: their files, which one is meant, the tools to look them up and change them, and running the timed ones |
 | `voice/echo.py` | The connection to each Echo, follow-up listening, and which Echo answers (`nearest()`) |
 
 ## Changing the rules
@@ -73,10 +79,10 @@ Run the tests from `voice`:
 |---|---|
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
-| `tests/test_live.py`, `tests/test_times.py`, `tests/test_who.py` | No |
+| `tests/test_live.py`, `tests/test_times.py`, `tests/test_who.py`, `tests/test_routines.py` | No |
 | `tests/test_tts.py`, then `tests/test_listen.py` | No. The first makes the clips that the others use |
 | `tests/test_tools.py model` | Yes |
-| `tests/test_echo.py talking` (also `trouble`, `followup`, `alerts`, `two`, `nearest`, `learn`, `people`) | Yes |
+| `tests/test_echo.py talking` (also `trouble`, `followup`, `alerts`, `two`, `nearest`, `learn`, `people`, `private`, `routines`) | Yes |
 | `tests/test_server.py` | Yes |
 
 After any change, run at least the first two. After changing a prompt or a tool's description, run `test_tools.py model` too. The model

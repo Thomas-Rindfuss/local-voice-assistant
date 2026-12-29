@@ -16,6 +16,7 @@ import timers
 ROUNDS = {"timer": 3, "reminder": 2}
 MAX_TRIES = 3  # when the Echo never confirms it was played: it may well have been heard, so don't go on for ever
 GAP_S = {"timer": 4, "reminder": 15}
+TELL_S = 300  # how long a timed routine waits for a chance to speak
 QUIET_S = 1.5  # wait for a moment's quiet, so it never talks over a conversation
 
 log = logging.getLogger("voice.alerts")
@@ -79,6 +80,17 @@ class Alerts:
             if heard is None:
                 return
 
+    async def tell(self, routine, text):
+        """Say what a timed routine has to say, once it is quiet. None if there was no chance to."""
+        item, end, tries = {"kind": "routine", "speak_on": routine.get("speak_on")}, time.monotonic() + TELL_S, 0
+        while time.monotonic() < end and tries < MAX_TRIES:
+            if self.targets(item) and await self.quiet(item):
+                if (heard := await self.say(item, text, "routine")) is not None:
+                    return heard
+                tries += 1
+            await asyncio.sleep(1)
+        return None
+
     def finished(self, ids):
         timers.finished(ids)
         self.tries = {i: tries for i, tries in self.tries.items() if i not in ids}
@@ -86,6 +98,10 @@ class Alerts:
     def targets(self, item):
         """Where to say it: the Echos that are connected, or else the page if it is open."""
         found = [e for e in self.echos if e.writer]
+        where = item.get("speak_on")
+        if where and where != "all" and self.echos:  # only there, and not in another room if that one is away
+            names = {n.lower() for n in ([where] if isinstance(where, str) else where)}
+            return [e for e in found if e.name.lower() in names]
         if item["kind"] == "timer":
             found = [e for e in found if e.name == item.get("echo")] or found[:1]
         return found or [p for p in (self.page(),) if p]

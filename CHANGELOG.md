@@ -5,10 +5,28 @@ What you would notice when using or setting up the assistant, newest first. The 
 
 ## 29 December 2026
 
-- **Voice profiles, optional:** say "set up my voice profile" to an Echo. Each person then has their own conversation, long-term
+- **Voice profiles, optional and experimental:** say "set up my voice profile" to an Echo. Each person then has their own conversation, long-term
   memory and searchable history. A voice it doesn't know gets a temporary conversation, forgotten after 60 seconds. Without a
   profile, everything works as before. See [Voice profiles](README.md#voice-profiles).
-- **New settings:** `voices` in `settings.json` sets how sure a match must be, and how long things are remembered.
+- **Email and calendar for each person, experimental:** each person with a profile can connect their own Google account, and an Echo
+  opens it only for their voice. This is not a security lock: a recording or a similar voice could fool it.
+- **Short follow-ups are trusted:** for 60 seconds after a clearly recognised sentence is answered, a short one counts as the same
+  person. Change it with `same_person_seconds`.
+- **Better answers about email:** it now opens the emails and tells you what they say, can go through a day you name (also what you
+  have already read), and gives the right number. Ask for emails from a person, and it remembers their address. See
+  [Email](README.md#email).
+- **Asking on about an email:** the assistant remembers which emails it opened and what it told you. The emails get a separate local check for
+  hidden orders. An email that looks suspicious isn't noted.
+- **Interrupting an answer** with the wake word no longer sometimes lets the old answer go on.
+- **Packages:** "Where's my package?" finds the shipping emails and tells you what they say. There is no live tracking.
+- **No long silence:** before a slow lookup, such as email or a web search, it says a short line like "Let me go through your emails."
+  while it is already looking.
+- **Routines:** steps that run when you say a phrase or at a set time. Make them by talking, or edit their files. See
+  [Routines](README.md#routines).
+- **Gmail and Google Calendar** now work with a real account. `Connect Google.cmd` has clearer steps, tests the connection, and
+  warns if Google will end the sign-in after 7 days.
+- **New settings:** `voices` in `settings.json` sets how sure a match must be, and how long things are remembered. `page_person` says whose
+  Google account the web page uses.
 
 **If you already have it installed,** it needs one new package and one new model (27 MB). Run these again:
 

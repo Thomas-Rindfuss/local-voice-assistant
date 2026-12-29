@@ -7,6 +7,8 @@
     python tests/test_echo.py nearest      two Echos hear the same person: only the nearer one answers
     python tests/test_echo.py learn        setting up a voice profile, half at each of two Echos
     python tests/test_echo.py people       each known voice has its own conversation, others are soon forgotten
+    python tests/test_echo.py private      email only for the voice it belongs to
+    python tests/test_echo.py routines     a phrase starts a routine, and a timed one speaks on its own Echo
     python tests/test_echo.py followup     listening again after a reply, without the wake word
 
 Needs Muse Glimmer running and the clips in tests/phrases. Doesn't use the web server, and
@@ -375,6 +377,25 @@ async def trouble():
     a, b = await asyncio.gather(dot.ask(clip(3)), other.ask(clip(5)))
     report("two requests at once", a[0] and b[0] and bool(a[2]) and bool(b[2]), f"{a[1]!r} and {b[1]!r}")
     second.cancel()
+
+    # The model hangs after a slow tool has started: the waiting line isn't the reply, so it still gives up.
+    import echo
+
+    async def hangs(text, stop, **given):
+        yield {"event": {"contentBlockStart": {"start": {"toolUse": {"name": "web_search", "toolUseId": "1"}}}}}
+        while not stop.is_set():
+            await asyncio.sleep(0.05)
+
+    real_ask, limit, engines.ask, echo.REPLY_S = engines.ask, echo.REPLY_S, hangs, 5
+    mark, dot.audio, began = len(dot.log), bytearray(), time.perf_counter()
+    dot.wake(clip(5))
+    while dot.when("error timeout", mark) is None and time.perf_counter() - began < 20:
+        await asyncio.sleep(0.05)
+    said = await words(bytes(dot.audio))
+    await asyncio.sleep(0.5)
+    report("gives up on a model that hangs after 'let me look that up'", dot.when("error timeout", mark) is not None
+           and "look" in said.lower() and not engines.agent_lock.locked(), f"{said!r} {dot.log[mark:]}")
+    engines.ask, echo.REPLY_S = real_ask, limit
 
     engines.agent = BrokenAgent()
     done, heard, audio = await dot.ask(clip(5))
@@ -780,6 +801,80 @@ async def people():
     report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
 
 
+async def private():
+    """The whole way with the model: the email is read out for the known voice only."""
+    import google_tools
+    engines, a, b, tools, words, spoken = await two_dots()
+    folder = home_agent.DATA / "voices" / "Alba"
+    folder.mkdir(parents=True)
+    for number, text in enumerate(("What's the weather going to be like this weekend?", "Remind me to call the dentist tomorrow.", "What time is it?")):
+        sf.write(folder / f"{number}.wav", np.frombuffer(b"".join(await spoken(text)), "<i2"), 16000)
+    engines.who.load()
+    google_tools.FOLDER, read = home_agent.DATA / "google", []
+    google_tools.save_sign_in({"refresh_token": "made-up", "scopes": []}, "Alba")
+    head = {"internalDate": str(int(time.time() * 1000)), "snippet": "The plumber is coming on Friday.", "payload": {"headers": [
+        {"name": "From", "value": "Pat"}, {"name": "Subject", "value": "Plumber on Friday"}]}}
+
+    def made_up(url, scope, **query):
+        read.append(url)
+        return {"messages": [{"id": "1"}]} if url == google_tools.MESSAGES else head
+
+    google_tools._get = made_up
+    for name, pitch, allowed in (("known", 1, True), ("unknown", 1.35, False)):
+        read.clear()
+        done, heard, audio = await a.ask(await spoken("Do I have any new emails? Tell me who they are from.", pitch))
+        said = (await words(audio)).lower()
+        report(f"email for {name} voice: {'read' if allowed else 'refused'}", done and bool(read) == allowed
+               and ("plumber" in said or "pat" in said.split()) == allowed, f"{heard!r} -> {said!r}")
+
+    # short follow-ups, made unclear by asking for a likeness that nothing reaches
+    import who as whose
+    usual, said_before = whose.SURE, len(engines.people["Alba"].messages)
+    await a.ask(await spoken("Good, let's go on with something else. What time is it now?"))
+    left = a.link.trusted_until - time.monotonic()
+    report("a recognised sentence is trusted for a minute after its answer", 50 < left <= 60, left)
+    whose.SURE = 0.99
+    read.clear()
+    await a.ask(await spoken("Check my email."))
+    after = a.link.trusted_until - time.monotonic()
+    report("a short one after it still opens the email", read and a.link.person == "Alba")
+    report("without starting the minute again", after < left, (left, after))
+    count = len(engines.people["Alba"].messages)
+    await a.ask(await spoken("Turn on the kitchen lights."))
+    report("and a light command stays in the same conversation", len(engines.people["Alba"].messages) > count and not engines.guests.get("Echo", [None])[0] is None
+           and "kitchen" in str(engines.people["Alba"].messages[count:]).lower())
+    a.link.trusted_until = time.monotonic() - 1
+    read.clear()
+    await a.ask(await spoken("Check my email."))
+    report("once the time is over, it doesn't", not read and a.link.person is None)
+    whose.SURE = usual
+    await a.ask(await spoken("Let me try again. What time is it at the moment?"))
+    read.clear()
+    await a.ask(await spoken("Check my email and read the newest one to me.", 1.35))
+    report("another voice ends it at once", not read and a.link.person is None)
+    report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+
+
+async def routines():
+    import json as j
+    from alerts import Alerts
+    engines, a, b, tools, words, spoken = await two_dots()
+    folder = home_agent.DATA / "routines"
+    folder.mkdir(parents=True)
+    (folder / "night.json").write_text(j.dumps({"name": "Good night", "steps": [{"do": "turn off the kitchen lights"}, {"say": "Sleep well."}]}))
+    done, heard, audio = await a.ask(await spoken("Good night."))
+    said = await words(audio)
+    report("a phrase starts a routine", done and "sleep well" in said.lower() and not engines.agent.messages[0]["content"][0]["text"] == "", f"{heard!r} -> {said!r}")
+    alerts = Alerts(engines.voice.rate, [a.link, b.link])
+    name = b.link.name
+    timed = {"name": "Briefing", "speak_on": name, "steps": [{"ask": "In one short sentence, what is the capital of France?"}, {"say": "That was your briefing."}]}
+    before = len(a.audio), len(b.audio)
+    await engines.tell_due(timed, alerts, *await engines.run_due(timed))
+    said = (await words(b.audio)).lower()
+    report("a timed one speaks on its own Echo only", "paris" in said and "briefing" in said and len(a.audio) == before[0], repr(said))
+    report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+
+
 def _keep_count(link):
     """Start listening as if this were the tenth follow-up in a row."""
     original = link.start_listening
@@ -792,6 +887,6 @@ def _keep_count(link):
 
 
 if __name__ == "__main__":
-    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people}[sys.argv[1]]
+    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people, "routines": routines, "private": private}[sys.argv[1]]
     asyncio.run(asyncio.wait_for(part(), 280))
     print(f"{failures} failed", flush=True)

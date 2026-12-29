@@ -102,8 +102,42 @@ lesson(1, start)
 v.lesson["at"] -= who.SENTENCE_S + 1
 check("an old lesson is dropped", v.learn("A", sound, "Turn on the light", 1) is None and v.lesson is None)
 
-# ---- settings ----
 import home_settings
+v.protected = lambda name: name == "Anna"
+v.known, v.lesson = {"Anna": voice(0, 1, 0)}, None  # another voice than the one that is speaking
+r = [v.learn(place, sound, text, 1) for place, text in start + half(0, "A") + half(1, "A")]
+check("nobody else can take over the voice that opens the email", "doesn't sound like Anna" in r[-1][0]
+      and sorted((v.folder / "Anna").glob("*.wav")) == files and not (v.folder / ".new").exists(), r[-1])
+r = lesson(1, start + half(0, "A") + half(1, "A"), known=["Anna"])
+check("they can record it again themselves", "everything" in r[-1][0], r[-1])
+v.protected = lambda name: False
+
+ann, bob = voice(1, 0, 0), voice(0, 1, 0)
+v.known = {"Ann": ann, "Bob": bob}
+v.print_of = lambda audio: (voice(0.26, 0.39, 0.88), 6.0)
+check("a long sentence that is more like Bob isn't Ann's, though she just spoke", v.identify(sound, "Ann")[0] is None, v.identify(sound, "Ann"))
+v.print_of = lambda audio: (voice(0.39, 0.26, 0.88), 6.0)
+check("an unclear one that is most like her is", v.identify(sound, "Ann")[0] == "Ann")
+
+
+def record(name, sounds_like, known, protected):
+    v.known, v.lesson = dict(known), None
+    v.print_of = lambda audio: (sounds_like, 2.0)
+    v.protected = lambda n: who.key_of(n) in protected
+    said = [v.learn("A", sound, t, 1) for _, t in [start[0], ("A", name), start[2]] + half(0, "A") + half(1, "A")]
+    done = [s for s in said if s and not s[1]]
+    return done[0][0] if done else str(said[-1])
+
+
+said = record("Ann Marie", bob, {"Ann-Marie": ann}, {"ann-marie"})
+check("a name that shares its files is the same person", "doesn't sound like Ann-Marie" in said, said)
+said = record("Ann", bob, {}, {"ann"})
+check("a removed person's account can't be claimed", "still a Google account" in said and not (v.folder / "Ann").exists(), said)
+said = record("Ann", voice(0.45, 0.88, 0), {"Ann": ann, "Bob": bob}, {"ann"})
+check("nor by someone who is known as somebody else", "doesn't sound like Ann" in said, said)
+v.protected = lambda name: False
+
+# ---- settings ----
 for given, name, expected in [({}, "match", 0.4), ({"voices": {"match": 0.55}}, "match", 0.55), ({"voices": {"match": 5}}, "match", 0.4),
                               ({"voices": {"match": "high"}}, "match", 0.4), ({"voices": [1]}, "mismatch", 0.25),
                               ({"voices": {"match": 0.3, "mismatch": 0.5}}, "mismatch", 0.3), ({"voices": {"typo": 1}}, "match", 0.4)]:
