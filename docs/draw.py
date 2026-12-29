@@ -1,5 +1,6 @@
 """Draws the README's pictures, light and dark, into docs/img. Run it after changing one: python docs/draw.py"""
 
+import csv
 from html import escape
 from pathlib import Path
 
@@ -129,8 +130,37 @@ def decide(c):
     return p
 
 
+def power(c):
+    """The graphics card's power during a real conversation, from power.csv: seconds, watts, about ten times a second."""
+    with open(OUT.parent / "power.csv", encoding="utf-8") as f:
+        rows = [(float(r["seconds"]), float(r["watts"])) for r in csv.DictReader(f)]
+    p = Picture(960, 330, c, "Power used by the graphics card during a conversation")
+    left, right, top, bottom, end = 52, 944, 62, 282, rows[-1][0]
+    X = lambda s: round(left + s / end * (right - left), 1)
+    Y = lambda w: round(bottom - w / 350 * (bottom - top), 1)
+    average = sum(w * (after - s) for (s, w), (after, _) in zip(rows, rows[1:])) / (end - rows[0][0])
+    p.text(10, 22, "Graphics card power during a conversation of 16 questions", 15, bold=True, anchor="start")
+    p.text(10, 42, "Watts", 12.5, "soft", anchor="start")
+    for w in (0, 100, 200, 300):
+        p.parts.append(f'<path d="M{left} {Y(w)} H{right}" stroke="{c["line"]}" stroke-width="1"/>')
+        p.text(left - 8, Y(w) + 4, str(w), 12.5, "soft", anchor="end")
+    for minute in range(int(end // 60) + 1):
+        p.text(X(minute * 60), bottom + 20, f"{minute} min" if minute else "0", 12.5, "soft")
+    line = " L".join(f"{X(s)} {Y(w)}" for s, w in rows)
+    p.parts.append(f'<path d="M{X(rows[0][0])} {bottom} L{line} L{X(end)} {bottom} Z" fill="{c["model"]}" fill-opacity="0.15"/>')
+    p.parts.append(f'<path d="M{line}" fill="none" stroke="{c["model"]}" stroke-width="1.5" stroke-linejoin="round"/>')
+    p.parts.append(f'<path d="M{left} {Y(average)} H{right}" stroke="{c["ink"]}" stroke-width="1.5" stroke-dasharray="5 4"/>')
+    p.text(X(118), Y(average) - 8, f"Average {average:.0f} W", 12.5, bold=True)
+    at, most = max(rows, key=lambda r: r[1])
+    p.text(X(at), Y(most) - 8, f"Highest {most:.0f} W", 12.5, bold=True)
+    p.text(X(53), Y(300) - 8, "Web search: two bursts", 12.5, bold=True)
+    p.text(left, 322, "Each spike is the model working on an answer, for about a second. In between, the card settles back to about 13 W.",
+           12.5, "soft", anchor="start")
+    return p
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     for theme, colours in THEMES.items():
-        for draw in (overview, steps, decide):
+        for draw in (overview, steps, decide, power):
             draw(colours).save(f"{draw.__name__}-{theme}.svg")

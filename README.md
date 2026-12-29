@@ -223,6 +223,30 @@ The code is `nearest()` in `voice/echo.py`. To add Echos, see [Connecting things
 
 Measured on one PC with an RTX 5080. A request that needs a tool asks the model at least twice, so it takes longer.
 
+### Power use
+
+The graphics card works hard only while the model is answering. The rest of the time it idles, even with the model loaded.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/power-dark.svg">
+  <img alt="Graphics card power during a conversation of 16 questions in just under 5 minutes. It is mostly low, with a spike of about a second for each answer. The highest is 326 watts, the average is 38 watts, and it settles at about 13 watts in between." src="docs/img/power-light.svg">
+</picture>
+
+| Graphics card | Power |
+|---|---|
+| Waiting, model loaded | About 13 W |
+| While the model works on an answer | Usually 150 to 310 W, for about 1 second |
+| Average over a conversation of 16 questions in 5 minutes | 38 W |
+
+- **Per question:** about 0.13 Wh more than idling, so 1,000 questions use about 0.13 kWh. That includes the 5 to 20 seconds
+  the card takes to settle again. A web search takes more, because the model runs at least twice.
+- **What doesn't use the model:** requests that the rules handle, listening for "Hey Jarvis" (the Echo does that itself), and
+  speech, which runs on the processor.
+- **The rest of the PC isn't included.** It has to stay on for the assistant to work, and that probably uses more than the
+  card does.
+
+Measured once on one PC with an RTX 5080, using `nvidia-smi`. Other cards will differ.
+
 ### Running on a smaller machine
 
 Only the language model needs the graphics card. The rules, speech recognition and voice already run on the processor, so
