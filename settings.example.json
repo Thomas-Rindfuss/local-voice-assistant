@@ -8,6 +8,9 @@
   "tuya_client_id": "",
   "tuya_schema": "",
   "page_person": "",
+  "speaking_voice": "alba",
+  "activity_days": 7,
+  "activity_full_details": false,
   "thinking": {
     "questions": "low",
     "timed_routines": "high"

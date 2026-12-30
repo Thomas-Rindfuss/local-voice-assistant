@@ -1,94 +1,14 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muse Glimmer Voice</title>
-<style>
-  :root {
-    color-scheme: light dark;
-    --bg: light-dark(#f4f6f5, #121716); --panel: light-dark(#ffffff, #1b2220);
-    --text: light-dark(#17211e, #e6edea); --dim: light-dark(#5b6965, #93a29d);
-    --line: light-dark(#d7dedb, #2d3734); --accent: light-dark(#0b7a66, #45c9ad);
-    --on-accent: light-dark(#ffffff, #06231d); --warn: light-dark(#a8391f, #ff9a80);
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; background: var(--bg);
-         color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
-  header, main, footer { width: 100%; max-width: 720px; margin: 0 auto; padding: 16px 20px; }
-  header { display: flex; align-items: center; gap: 16px; }
-  #dot { flex: none; width: 44px; height: 44px; border-radius: 50%; border: 3px solid var(--dim);
-         display: grid; place-items: center; }
-  #dot i { width: 24px; height: 24px; border-radius: 50%; background: var(--dim); transform: scale(calc(.45 + var(--level, 0) * .8));
-           transition: transform 80ms linear; }
-  [data-state=listening] #dot, [data-state=hearing] #dot, [data-state=speaking] #dot { border-color: var(--accent); }
-  [data-state=listening] #dot i, [data-state=hearing] #dot i, [data-state=speaking] #dot i { background: var(--accent); }
-  [data-state=thinking] #dot { border-color: var(--accent) var(--line) var(--line); animation: spin .9s linear infinite; }
-  @keyframes spin { to { rotate: 1turn; } }
-  @media (prefers-reduced-motion: reduce) { [data-state=thinking] #dot { animation: none; } }
-  h1 { font-size: 20px; line-height: 1.3; margin: 0; font-weight: 600; }
-  #hint { color: var(--dim); font-size: 14px; }
-  main { overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-  #empty { margin: auto; text-align: center; color: var(--dim); max-width: 38ch; }
-  .msg { max-width: 85%; padding: 10px 14px; border-radius: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .you { align-self: flex-end; background: var(--accent); color: var(--on-accent); }
-  .you.partial { opacity: .6; }
-  .agent { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
-  .note { align-self: flex-start; color: var(--dim); font-size: 13px; }
-  .error { align-self: stretch; max-width: none; color: var(--warn); border: 1px solid currentColor; }
-  footer { display: grid; gap: 12px; border-top: 1px solid var(--line); }
-  .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
-  button, select, input[type=text] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; padding: 9px 14px; min-height: 44px; }
-  button { cursor: pointer; } button:hover { border-color: var(--accent); }
-  button:disabled { opacity: .5; cursor: default; }
-  .main { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
-  #mute[aria-pressed=true] { color: var(--warn); border-color: currentColor; }
-  #talk { flex: 1; touch-action: none; user-select: none; }
-  #talk.down { outline: 3px solid var(--accent); outline-offset: 2px; }
-  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  label { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
-  #credit { margin: 0; color: var(--dim); font-size: 12px; } #credit a { color: inherit; }
-  form { display: flex; gap: 10px; } form input { flex: 1; min-width: 0; }
-  [hidden] { display: none !important; }
-</style>
-</head>
-<body data-state="off">
-<header>
-  <div id="dot" aria-hidden="true"><i></i></div>
-  <div><h1 id="status" role="status">Voice is off</h1><div id="hint">Press Start and allow the microphone.</div></div>
-</header>
-
-<main id="log" aria-live="polite">
-  <p id="empty">Try “Set a timer for ten minutes” or “How far away is the Moon?”<br>You can talk over a reply to interrupt it.</p>
-</main>
-
-<footer>
-  <div class="row">
-    <button id="start" class="main">Start talking</button>
-    <button id="mute" aria-pressed="false" hidden>Mute</button>
-    <button id="stop" hidden>Stop reply</button>
-    <button id="talk" class="main" hidden>Hold to talk (or hold Space)</button>
-  </div>
-  <div class="row">
-    <label><input type="checkbox" id="ptt"> Push to talk</label>
-    <label>Wait before replying
-      <select id="pause"><option value="quick">Short</option><option value="normal" selected>Normal</option><option value="patient">Long</option></select>
-    </label>
-  </div>
-  <form id="form"><input type="text" id="text" placeholder="Or type a message" aria-label="Type a message" autocomplete="off" maxlength="4000"><button>Send</button></form>
-  <p id="credit">Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>. Places © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
-</footer>
-
-<script>
+// The Talk page: the microphone, the replies and the connection to the voice server.
 const $ = id => document.getElementById(id);
 const LABELS = {
+  connecting: ["Connecting", "One moment."],
   off: ["Voice is off", "Press Start and allow the microphone."],
   listening: ["Listening", "Just talk."], hearing: ["Hearing you", "Pause when you're done."],
   thinking: ["Thinking", ""], speaking: ["Speaking", "Talk over it to interrupt."],
-  muted: ["Muted", "It can't hear you."], lost: ["Disconnected", "Is the voice window still open? Trying again..."],
+  muted: ["Muted", "It can't hear you."], lost: ["Disconnected", "Is the voice server running? Trying again..."],
   replaced: ["Open in another tab", "Reload this page to use it here."],
 };
+let tries = 0, waiting = "", everConnected = false;  // a message typed before the connection was there
 let ws, serverState = "listening", muted = false, connected = false, replaced = false;
 let mic = null, micCtx = null, outCtx = null, outRate = 24000;
 let level = 0, turnNow = 0, playAt = 0, sources = new Set(), ended = 0;
@@ -96,22 +16,23 @@ let partial = null, bubble = null, bubbleTurn = 0;
 
 // ---- display ----
 function show() {
-  let s = replaced ? "replaced" : !connected ? "lost" : serverState;
+  let s = replaced ? "replaced" : !connected ? (everConnected || tries > 2 ? "lost" : "connecting") : serverState;
   if (connected && !replaced && s === "listening") s = !mic ? "off" : muted ? "muted" : s;
   document.body.dataset.state = s;
   let [title, hint] = LABELS[s];
   if (s === "listening" && $("ptt").checked) hint = "Hold the button or Space to talk.";
   if (s === "hearing" && $("ptt").checked) hint = "Let go when you're done.";
-  $("status").textContent = title; $("hint").textContent = hint;
+  $("status").textContent = $("voice-now").textContent = title; $("hint").textContent = hint;
   $("stop").hidden = !["thinking", "speaking"].includes(s);
   $("start").hidden = !!mic; $("mute").hidden = !mic; $("talk").hidden = !mic || !$("ptt").checked;
   $("start").disabled = !connected || replaced;
 }
+const toEnd = () => { $("log").scrollTop = $("log").scrollHeight; };
 function add(cls, text) {
   $("empty")?.remove();
   const el = document.createElement("div");
   el.className = cls; el.textContent = text;
-  $("log").append(el); el.scrollIntoView({ block: "end" });
+  $("log").append(el); toEnd();
   return el;
 }
 setInterval(() => { level *= .85; $("dot").style.setProperty("--level", Math.min(1, level * 6).toFixed(2)); }, 60);
@@ -122,8 +43,8 @@ const sendSettings = () => send({ type: "settings", pause: $("pause").value, pus
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { connected = true; sendSettings(); show(); };
-  ws.onclose = () => { connected = false; silence(); show(); if (!replaced) setTimeout(connect, 2000); };
+  ws.onopen = () => { connected = everConnected = true; sendSettings(); show(); if (waiting) { say(waiting); waiting = ""; } };
+  ws.onclose = () => { connected = false; tries++; silence(); show(); if (!replaced) setTimeout(connect, 2000); };
   ws.onmessage = e => typeof e.data === "string" ? handle(JSON.parse(e.data)) : play(e.data);
 }
 function handle(m) {
@@ -132,13 +53,13 @@ function handle(m) {
   else if (m.type === "partial") {
     if (!m.text) { partial?.remove(); partial = null; return; }
     partial ??= add("msg you partial", "");
-    partial.textContent = m.text; partial.scrollIntoView({ block: "end" });
+    partial.textContent = m.text; toEnd();
   } else if (m.type === "you") {
     partial ??= add("msg you", "");
     partial.className = "msg you"; partial.textContent = m.text; partial = bubble = null;
   } else if (m.type === "reply") {
     if (!bubble || bubbleTurn !== m.turn) { bubble = add("msg agent", ""); bubbleTurn = m.turn; }
-    bubble.textContent += m.text; bubble.scrollIntoView({ block: "end" });
+    bubble.textContent += m.text; toEnd();
   } else if (m.type === "tool") { add("note", "Used " + m.name.replaceAll("_", " ")); bubble = null; }
   else if (m.type === "timing") $("hint").textContent = `Replied in ${(m.ms / 1000).toFixed(1)}s. Talk over it to interrupt.`;
   else if (m.type === "reply_end") { ended = m.turn; checkPlayed(); }
@@ -169,17 +90,6 @@ function silence() {
 }
 
 // ---- microphone ----
-const WORKLET = `registerProcessor("mic", class extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Int16Array(512); this.n = 0; }
-  process([input]) {
-    const x = input[0]; if (!x) return true;
-    for (const v of x) {
-      this.buf[this.n++] = Math.max(-1, Math.min(1, v)) * 32767;
-      if (this.n === 512) { this.port.postMessage(this.buf.slice()); this.n = 0; }
-    }
-    return true;
-  }
-});`;
 async function startMic() {
   $("start").disabled = true;
   try {
@@ -187,8 +97,7 @@ async function startMic() {
     const stream = await navigator.mediaDevices.getUserMedia(
       { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     micCtx = new AudioContext({ sampleRate: 16000 });
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-    await micCtx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    await micCtx.audioWorklet.addModule("mic.js");
     const node = new AudioWorkletNode(micCtx, "mic", { numberOfOutputs: 0 });
     micCtx.createMediaStreamSource(stream).connect(node);
     node.port.onmessage = ({ data }) => {
@@ -222,9 +131,14 @@ $("pause").onchange = sendSettings;
 $("ptt").onchange = () => { talk(false); sendSettings(); if (serverState === "hearing") serverState = "listening"; show(); };
 $("form").onsubmit = e => {
   e.preventDefault();
-  const text = $("text").value.trim();
-  if (text && connected) { speaker(); send({ type: "text", text }); $("text").value = ""; }
+  say($("text").value.trim());
 };
+function say(text) {
+  if (!text || replaced) return;
+  $("text").value = "";
+  if (connected) { speaker(); send({ type: "text", text }); } else waiting = text;
+}
+for (const b of document.querySelectorAll(".tries button")) b.onclick = () => say(b.textContent);
 let down = false;
 function talk(on) {
   if (on === down || (on && (!mic || muted || !$("ptt").checked))) return;
@@ -232,12 +146,9 @@ function talk(on) {
 }
 $("talk").onpointerdown = e => { $("talk").setPointerCapture(e.pointerId); talk(true); };
 $("talk").onpointerup = $("talk").onpointercancel = () => talk(false);
-const spaceTalks = e => e.code === "Space" && $("ptt").checked && mic && !["INPUT", "SELECT"].includes(e.target.tagName);
+const spaceTalks = e => e.code === "Space" && document.body.dataset.view === "talk" && $("ptt").checked && mic && !["INPUT", "SELECT"].includes(e.target.tagName);
 addEventListener("keydown", e => { if (spaceTalks(e)) { e.preventDefault(); talk(true); } });
 addEventListener("keyup", e => { if (e.code === "Space" && down) { e.preventDefault(); talk(false); } });
 addEventListener("blur", () => talk(false));
 
 show(); connect();
-</script>
-</body>
-</html>

@@ -16,6 +16,7 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
 - **Voice profiles (experimental, optional):** it can tell who is speaking to an Echo, and give each person their own conversation
   memory, email and calendar. See [Voice profiles](#voice-profiles).
 - **Routines:** a few steps that run when you say a phrase, or at a set time. See [Routines](#routines).
+- **A web page to manage it:** edit routines, change settings, pick a voice, and see why it did what it did. See [The web page](#the-web-page).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
 - Read-only Gmail and Google Calendar.
@@ -28,26 +29,68 @@ commands), and questions to the model after about 1.9 seconds (median of ten, wi
 
 ## The web page
 
-You don't need an Echo to use the assistant. The voice server includes a web page that uses your PC's own microphone and
-speakers. It opens by itself when you start `voice\Start Voice.cmd`, or go to http://localhost:8090 on the same PC.
+> **The people who share this assistant have to trust each other.** The page has no login, so it can't tell who is using it. Anyone who can open it
+> on that PC can see, change and try everybody's routines, including ones that read someone's email or calendar. It is meant for one household.
+>
+> For email and the calendar, this only matters if somebody links a Google account. That is optional and off until they do it themselves, and
+> `Connect Google.cmd` tells them this and asks before they sign in. The logs stay on your PC, and nothing of them goes to the cloud.
+
+The voice server includes a web page to talk to the assistant and to manage it. It opens by itself when you start
+`voice\Start Voice.cmd`, or go to http://localhost:8090 on the same PC. It fits a phone-sized window as well as a large one, and
+follows your light or dark theme.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/page-dark.png">
-  <img alt="The voice page, listening. It shows a conversation: a request to set the kitchen to 50% and turn off the gym lights, a note that the lights tool was used, and the reply. Below are a Mute button, a push to talk box, a choice of how long to wait before replying, and a box to type in." src="docs/img/page-light.png" width="570">
+  <img alt="The Activity page. A list of requests from today, with one opened: a question about a hardware store. Below it are the steps: the model decided, it used the Find places tool with what it was given, and it answered, each with its time and more to open." src="docs/img/page-light.png" width="780">
 </picture>
 
-Press **Start talking**, allow the microphone, and speak. There is no wake word: it listens as long as the page is open and
-not muted. You can also:
+| Page | What you can do there |
+|---|---|
+| **Talk** | Speak or type to the assistant with this PC's microphone and speakers |
+| **Routines** | See, add, change, try, switch off and delete [routines](#routines), and see when each last ran |
+| **Activity** | See why it did something: what it heard, whether the rules or the model answered, its thinking, each tool with its result, and the time each step took |
+| **Settings** | Choose the [voice it speaks with](#choosing-a-voice), how long it thinks, the clock, your town and more. Changes work without a restart |
+| **Status** | Whether the model is ready, which Echos are connected, and which services and devices are set up |
+
+### Talking on the page
+
+You don't need an Echo. Press **Start talking**, allow the microphone, and speak. There is no wake word: it listens as long as the
+page is open and not muted. You can also:
 
 - **Type** instead of talking. This works without a microphone.
 - **Interrupt** a reply by talking over it, or with the Stop reply button.
 - **Use push to talk**, so it listens only while you hold the button or the space bar. This helps in a noisy room.
 - **Choose how long it waits** after you stop talking: short, normal or long.
-- **See what it did:** the page shows what it heard, which tools it used, what it answered and how long the reply took.
 
 The page and the Echo Dot can be used at the same time. They share one assistant, so you can start on one and carry on with
-the other. (With [voice profiles](#voice-profiles), the page has a conversation of its own.) Only one page can be open at a time. Timers are announced on the Dot if it is connected, and otherwise on the
-page. The page is one file, `voice/page.html`, with no other libraries.
+the other. (With [voice profiles](#voice-profiles), the page has a conversation of its own.) Only one page can be open at a time.
+Timers are announced on the Dot if it is connected, and otherwise on the page.
+
+### Choosing a voice
+
+Under **Settings** there are 19 voices, each with a sample you can play without downloading anything. A voice you choose is downloaded
+from Hugging Face the first time (4 to 8 MB) and then works without the internet. It is used at once, on every Echo and on the page.
+
+### The activity log
+
+The log is kept on your PC for 7 days, unless you choose otherwise. It leaves out what is private:
+
+- For a request that reads email, the calendar or earlier conversations, only the tools and the times are kept, and who asked where. (If there
+  are voice profiles, that includes how alike the voice was to each of them.)
+- After such a request, the model's thinking and answers in the same conversation are left out too, because they could repeat it.
+- If there are voice profiles, the words of an unknown voice are not kept.
+
+To find out what went wrong with one of these, switch on **Full details, for debugging** under Settings. It is off by default. While it
+is on, everything is kept for everyone who talks to the assistant, including the text of emails, as plain text. Let them know, and clear the
+log on the Activity page afterwards.
+
+### Who can open it
+
+The page has no login. It opens only on the PC that runs the assistant, and refuses changes that come from other websites. Anyone who can
+use your account on that PC can open it. It never shows keys, passwords or sign-ins.
+They can also try a routine that reads somebody's email, and see what it would say. Tell people that before they connect their account.
+
+The code is in `voice/web` (plain HTML, CSS and JavaScript, no other libraries), `voice/admin.py` and `voice/activity.py`.
 
 ## How it works
 
@@ -343,12 +386,19 @@ go to the Gmail account you connected: USPS Informed Delivery, UPS My Choice and
 
 ### Routines
 
+> **Routines aren't secret.** Anyone who can open the [web page](#the-web-page) can see, change and try all of them, also one that reads somebody
+> else's email. Use this only with people who trust each other.
+
 A routine is a few steps that run when someone says a phrase, or at a set time. Make one by talking:
 
 > "Make a routine called movie time. When I say movie time, set the kitchen to 20 percent and turn off the bedroom lights."
 
 It tells you what the routine would do, and saves it only when you say yes. You can also ask "Do I have a routine that turns the
 lights off at night?" or say "Make it run at 10 PM" and "Delete the movie time routine".
+
+Or use the **Routines** page, which also has a "Try it" button. That really switches your devices.
+It shows everybody's routines, and you can choose whose to see. Under "Person and Google account" you choose whose email and calendar a routine
+uses.
 
 Each routine is a small file in `agent\data\routines`, which you can also edit by hand. A change counts at once:
 
@@ -369,15 +419,20 @@ Each routine is a small file in `agent\data\routines`, which you can also edit b
 }
 ```
 
-| Step | What it does |
-|---|---|
-| `do` | A simple command for lights, fans or timers, carried out by the [rules](#reasoning-by-code-then-by-the-model) |
-| `ask` | A request for the language model, which can use its tools |
-| `say` | Words to say as they are |
+| Step | On the page | What it does | Example |
+|---|---|---|---|
+| `do` | Switch devices | A simple command for lights, plugs, fans or timers, carried out by the [rules](#reasoning-by-code-then-by-the-model) | "Turn off the kitchen lights and the office fan" |
+| `ask` | Ask the assistant | A request for the language model, which can use its tools. It speaks the answer | "What's the weather today, and is there anything on my calendar?" |
+| `say` | Say something | Words to say as they are | "Good morning. Time to get up." |
+
+**One `do` step can switch several devices,** also in different ways: "set the kitchen to 50 percent and turn off the gym lights".
+You don't need a step for each. Use the devices' exact names. If any part isn't understood, the routine isn't saved, and you are told
+which step to change.
 
 Only `name` and `steps` are needed. `days` is `daily`, `weekdays`, `weekends` or a list of days. `speak_on` is an Echo's name, a
 list of names, or `all`. `"on": false` switches it off for now. `person` lets only that person's voice start or change it by
-talking, and Jarvis doesn't tell others what it does. It needs a name with a voice profile.
+talking, and the assistant doesn't tell others what it does. It is also the person whose Google account the routine uses. It needs a name with a
+voice profile or a connected account. The web page can't know who is using it, so there everybody's routines can be seen, tried and changed.
 
 - **Code decides which routine you mean,** not the model. If a phrase is only nearly right, it asks "Did you mean...?".
 - **A step that fails** doesn't stop the others.
@@ -503,6 +558,8 @@ In PowerShell, from this folder:
 
 ### settings.json
 
+The Settings page can change most of these. The others, such as the network addresses, are only in the file.
+
 | Setting | What it is for |
 |---|---|
 | `latitude`, `longitude`, `city` | Weather and local business lookup. Rounded to about a kilometre before anything is sent |
@@ -511,6 +568,9 @@ In PowerShell, from this folder:
 | `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
 | `tuya_client_id`, `tuya_schema` | Your own Tuya app details, for `Connect Fans.cmd` |
 | `page_person` | If several people have connected Google: whose account the web page uses |
+| `speaking_voice` | The [voice it speaks with](#choosing-a-voice). Choose it on the Settings page, which also downloads it. `alba` if you leave it out |
+| `activity_days` | How many days the [activity log](#the-activity-log) is kept, from 0 to 90. 0 keeps nothing. 7 if you leave it out |
+| `activity_full_details` | `true` also logs what is private, to find out what went wrong. `false` if you leave it out |
 | `thinking` | How long the model [thinks first](#thinking-before-it-answers): `none`, `low`, `medium` or `high`. `questions` is for when you ask something, `timed_routines` for routines at a set time |
 | `voices` | How [voice profiles](#voice-profiles) behave. See below |
 
@@ -524,7 +584,7 @@ Inside `voices`, all optional:
 | `forget_unknown_seconds` | 60 | How long after its last reply an unknown voice's conversation is forgotten |
 
 To see the scores, look at the voice server's window: it shows one for each request to an Echo, once there is a profile.
-Restart the voice server after changing a setting. If a value makes no sense, it says so there and uses the usual one.
+What you save on the Settings page works at once. After changing the file by hand, restart the voice server. If a value makes no sense, it says so there and uses the usual one.
 
 ### Connecting things
 
@@ -543,6 +603,9 @@ Restart the voice server after changing a setting. If a value makes no sense, it
   - **Download the JSON file before you close the window** with the secret, because you can't get it again. Keep it to yourself.
   - **"Google hasn't verified this app"** is normal when you sign in, because it's your own app. Choose Advanced to go on, and
     tick both boxes.
+
+  Before you sign in, it tells you who could see your email and calendar, and that they can show up in the [activity log](#the-activity-log) on your
+  PC while full details are on. It goes on only if you say yes.
 
   At the end it tests both and says whether they work. It can only read, not send, delete or change anything. This has been
   tried with one real account. If you use [voice profiles](#voice-profiles), run it once for each person.
@@ -589,7 +652,7 @@ it is open and not muted, so let people know.
 Keys, sign-ins, `settings.json` and saved conversations stay in files that `.gitignore` leaves out. Check that before you
 share a copy.
 
-The voice web page opens only on the PC that runs the assistant. Other devices on your network can't reach it. The same
+The [web page](#the-web-page) opens only on the PC that runs the assistant. Other devices on your network can't reach it. The same
 goes for the model server, unless you start it with `start-server.ps1 -Network`, which lets other devices that have the
 key use it.
 
@@ -598,6 +661,9 @@ the file you download from Google and the saved conversations in `agent/data/` a
 
 `agent/data/quick.jsonl` is a log of recent requests: the time, whether the rules or the model answered, and how long it
 took. It keeps your words only for requests that seem to be about devices or timers. It is there to help improve the rules, and you can delete it.
+
+`agent/data/activity` has the [activity log](#the-activity-log): what was asked and how it was answered, for 7 days. It isn't encrypted. It
+leaves out what is private, unless you switch on full details.
 
 ## Tests
 
@@ -613,7 +679,8 @@ tests/test_who.py            voice profiles and the history, without sound
 tests/test_routines.py       routines; add "model" to test making them by talking
 tests/test_listen.py         speech recognition and end of turn
 tests/test_echo.py talking   also: waiting, trouble, followup, alerts, two, nearest, learn, people, private, routines
-tests/test_server.py         the web page's connection
+tests/test_admin.py          the web page: routines, activity, settings, voices, and who may use it
+tests/test_server.py         talking on the web page
 ```
 
 `test_tools.py model`, `test_echo.py` and `test_server.py` need the model server running.
@@ -629,8 +696,8 @@ There is no support or warranty, and it isn't connected to my employer.
 
 By Thomas Rindfuss. This project's own code is under the [MIT licence](LICENSE).
 
-None of the things below are included here, except that our [patch for echo-dot-assist](docs/follow-up-listening/README.md)
-contains a few lines of it. They are downloaded or used separately, and each has its own licence.
+None of the things below are included here, with two exceptions: our [patch for echo-dot-assist](docs/follow-up-listening/README.md)
+contains a few lines of it, and `voice/web/samples` has a short recording of each voice. The rest are downloaded or used separately, and each has its own licence.
 
 **Data**
 
@@ -648,12 +715,17 @@ If you show or publish this data yourself, keep these credits with it.
 | [Muse Glimmer 1.5 30B](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF) | Meta, made smaller by Unsloth | Apache 2.0 |
 | [Parakeet Unified EN 0.6B](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf) | NVIDIA, converted by handy-computer | NVIDIA Open Model License |
 | [Pocket TTS](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning) | Kyutai | CC BY 4.0 |
-| ["alba" voice](https://huggingface.co/kyutai/tts-voices) | Voice acted by Alba MacKenna | CC BY 4.0 |
+| ["Alba" voice](https://huggingface.co/kyutai/tts-voices) | Voice acted by Alba MacKenna | CC BY 4.0 |
+| Voices Anna, Azelma, Charles, Eponine, Eve, Fantine, George, Jane, Mary, Michael, Paul and Vera | Speakers of the [VCTK corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh | CC BY 4.0 |
+| Voices Bill Boerst, Caro Davy, Peter Yearsley and Stuart Bell | [Voice-Zero](https://github.com/OwenTyme/voice-zero), from LibriVox recordings | CC0 |
+| Voices Javert and Marius | Volunteers of the [Unmute Voice Donation Project](https://unmute.sh/voice-donation) | CC0 |
 | [Smart Turn v3](https://huggingface.co/pipecat-ai/smart-turn-v3) | Pipecat | BSD 2-Clause |
 | [WeSpeaker ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) | The [WeSpeaker](https://github.com/wenet-e2e/wespeaker) project ([paper](https://arxiv.org/abs/2210.17016)), trained on VoxCeleb2 | CC BY 4.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | Silero | MIT |
 
 CC BY 4.0 is [here](https://creativecommons.org/licenses/by/4.0/). This project uses the models as they are downloaded.
+The samples in `voice/web/samples` were made with Pocket TTS and these voices, and some were made louder. They are computer speech: the people
+named here didn't say those words, and don't endorse this project.
 
 **Software**
 

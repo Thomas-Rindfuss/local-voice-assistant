@@ -6,6 +6,7 @@
 agent/data/
 agent/google/
 settings.json
+settings.tmp
 voice/echo.json
 
 # Large or downloaded

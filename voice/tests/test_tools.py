@@ -89,9 +89,14 @@ def accounts(signed):
     connect("9", "1", "y")
     report("and yes gives it to one person", not google.TOKEN_FILE.exists() and google.load_sign_in(google.file_of("Ann"))["person"] == "Ann")
     address["now"] = "bob@example.com"
+    signing, asked = connect_google.sign_in, []
+    connect_google.sign_in = lambda details: asked.append(1) or signing(details)
     connect("2", "n")
+    report("no to the notice: the sign-in isn't opened", not asked and not google.has_account("Bob"))
+    connect_google.sign_in = signing
+    connect("2", "y", "n")
     report("the wrong address: nothing is saved", not google.has_account("Bob"))
-    connect("2", "y")
+    connect("2", "y", "y")
     report("a second person", google.load_sign_in(google.file_of("Bob"))["refresh_token"] == "bob@example.com" and google.has_account("Ann"))
     google._token, google._get = real[2:]
 

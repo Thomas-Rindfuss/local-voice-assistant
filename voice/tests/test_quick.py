@@ -413,7 +413,8 @@ class FakeAgent:
 async def fitting_in():
     import server
 
-    engines = SimpleNamespace(agent=FakeAgent(), quick=q, routines=None)
+    engines = server.Engines.__new__(server.Engines)
+    engines.agent, engines.quick, engines.routines, engines.who = FakeAgent(), q, None, None
     engines.remember = lambda *given: server.Engines.remember(engines, *given)
     engines.keep = lambda *exchange: server.Engines.keep(engines, *exchange)
 

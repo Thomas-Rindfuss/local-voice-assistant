@@ -192,6 +192,7 @@ class Book:
         temporary = file.with_suffix(".tmp")
         temporary.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         temporary.replace(file)
+        self.files.pop(file, None)  # two changes at nearly the same moment have the same time, so don't rely on that
 
     def save(self, routine, file=None):
         if file is None:
@@ -308,6 +309,32 @@ class Book:
         day = {0: "today", 1: "yesterday"}.get(away, f"{moment:%A, %B} {moment.day}")
         return f"Last ran {day} at {timers.clock(moment)}{', with a problem: ' + trouble if trouble else ''}."
 
+    def wrong(self, new: dict, file=None) -> str:
+        """What stops this routine from being saved, or nothing. file is the one it replaces."""
+        if found := problem(new):
+            return f"{found}."
+        old = next((r["steps"] for f, r in self.all() if f == file), [])  # a device that is unplugged now mustn't stop other changes
+        for number, step in enumerate(new["steps"], 1):
+            if "do" in step and step not in old and not self.understood(step["do"]):
+                return (f'step {number}, "{step["do"].strip()}", isn\'t a simple command for a known light, fan or timer. '
+                        'Use the exact names of the devices, or let the assistant do it with an "ask" step.')
+        others = [r for f, r in self.all() if f != file]
+        if len(others) >= MAX_ROUTINES:
+            return "there are too many routines already."
+        taken = {key(p): r["name"] for r in others for p in phrases_of(r)}
+        if clash := next((p for p in phrases_of(new) if key(p) in taken), None):
+            return f'"{clash}" already starts the routine {taken[key(clash)]}.'
+        if key(new["name"]) in {key(r["name"]) for r in others}:
+            return "another routine has that name."
+        return ""
+
+    def renamed(self, old: str, new: str):
+        """Keep when it last ran."""
+        ran = self.state.get("ran", {})
+        if old != new and old in ran:
+            ran[new] = ran.pop(old)
+            self._keep_state()
+
     # ---- for the model ----
 
     def _named(self, name: str) -> list[tuple]:
@@ -404,9 +431,6 @@ class Book:
                 for step in filter(None, map(str.strip, steps)):
                     m = re.match(r"(do|ask|say)\s*:\s*(.+)", step, re.I | re.S)
                     kind, words = (m[1].lower(), m[2]) if m else ("do" if self.understood(step) else "ask", step)
-                    if kind == "do" and not self.understood(words):
-                        return (f'Not saved: the step "{words}" isn\'t a simple command for a known light, fan or timer. '
-                                'Use the exact name of the device, one command for each step, or start it with "ask: ".')
                     new["steps"].append({kind: words})
             if new.get("time") and not new.get("speak_on") and timers.here and any("do" not in s for s in new["steps"]):
                 new["speak_on"] = timers.here
@@ -418,16 +442,8 @@ class Book:
                     return str(e)
                 if owner := google_tools.reader():
                     new["person"] = owner
-            if wrong := problem(new):
-                return f"Not saved: {wrong}."
-            others = [r for f, r in self.all() if f != file]
-            if len(others) >= MAX_ROUTINES:
-                return "Not saved: there are too many routines already."
-            taken = {key(p): r["name"] for r in others for p in phrases_of(r)}
-            if clash := next((p for p in phrases_of(new) if key(p) in taken), None):
-                return f'Not saved: "{clash}" already starts the routine {taken[key(clash)]}.'
-            if key(new["name"]) in {key(r["name"]) for r in others}:
-                return "Not saved: another routine has that name."
+            if wrong := self.wrong(new, file):
+                return f"Not saved: {wrong}"
             self.offers[timers.here] = ("save", new, file, time.monotonic())
             return f"NOT saved yet. Tell the user what it would do, and end with: Shall I save it? Don't say that it is set up. {describe(new)}"
 

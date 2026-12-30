@@ -935,7 +935,7 @@ async def private():
         done, heard, audio = await a.ask(await spoken("Do I have any new emails? Tell me who they are from.", pitch))
         said = (await words(audio)).lower()
         report(f"email for {name} voice: {'read' if allowed else 'refused'}", done and bool(read) == allowed
-               and ("plumber" in said or "pat" in said.split()) == allowed, f"{heard!r} -> {said!r}")
+               and ("plumber" in said or re.search(r"\bpat\b", said) is not None) == allowed, f"{heard!r} -> {said!r}")
 
     # short follow-ups, made unclear by asking for a likeness that nothing reaches
     import who as whose

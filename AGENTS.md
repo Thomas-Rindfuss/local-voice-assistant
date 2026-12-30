@@ -28,7 +28,10 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
   `PAUSE_S` of silence follows, so the answer doesn't run into them.
 - **Never keep a reply open with silence** while waiting for the model: the Dot would not hear a new request until the answer. Send
   `reply-coming` instead, which lights the ring. A Dot without our change ignores it.
-- Leave the web page on `127.0.0.1`. It has no login.
+- **Leave the web page on `127.0.0.1`.** It has no login. Every new address that changes something must refuse other websites: keep it behind
+  `admin.only_our_page`. Show text from the server only as text, never as HTML.
+- **The page never shows** keys, sign-ins or the ids in `settings.json`. The activity log leaves out private requests unless
+  `activity_full_details` is on. A new tool that reads something private belongs in `PRIVATE` in `agent/guard.py`.
 
 ## Where things are
 
@@ -44,6 +47,9 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `agent/weather.py`, `places.py`, `web_search.py`, `google_tools.py` | Weather, local businesses, web search, read-only Gmail and Calendar |
 | `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
 | `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |
+| `voice/admin.py`, `voice/web/` | The web page: Talk, Routines, Activity, Settings, Status, and who may use them |
+| `voice/activity.py` | The activity log: how each answer came about, and what is left out |
+| `voice/voices.py` | The voices to choose from, with their checksums. `voice/web/samples` has a recording of each. Only add voices that may be used commercially |
 | `voice/speech.py` | Hearing, end of turn, the voice, pronunciation fixes |
 | `voice/who.py` | Voice profiles: whose voice it is, and learning one. Without a profile nothing may change |
 | `agent/history.py` | What each person with a profile said and was told, and the tool to search it |
@@ -82,6 +88,7 @@ Run the tests from `voice`:
 |---|---|
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
+| `tests/test_admin.py` | No. With `--show` it serves the pages with made-up data on port 8092 |
 | `tests/test_live.py`, `tests/test_times.py`, `tests/test_who.py`, `tests/test_routines.py` | No |
 | `tests/test_tts.py`, then `tests/test_listen.py` | No. The first makes the clips that the others use |
 | `tests/test_tools.py model` | Yes |

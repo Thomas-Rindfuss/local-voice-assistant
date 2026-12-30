@@ -5,6 +5,15 @@ What you would notice when using or setting up the assistant, newest first. The 
 
 ## 29 December 2026
 
+- **Pages to manage it:** the web page now also has Routines, Activity, Settings and Status, and a new look that fits small screens. Settings
+  work without a restart. See [The web page](README.md#the-web-page).
+- **"Why did it do that?"** The Activity page shows what it heard, whether the rules or the model answered, its thinking, the tools and the times. It is
+  kept for 7 days, and private requests are left out unless you switch on full details. See
+  [The activity log](README.md#the-activity-log).
+- **Choose its voice:** 19 voices with samples. One is downloaded only when you choose it.
+- **Routines for each person:** the Routines page can show one person's routines, and lets you choose whose Google account a routine uses.
+- **Connecting Google asks first:** it says who on your PC could see the email and calendar, and that they can show up in the local log.
+- **Fixed:** saving a routine twice within a moment could leave the old version in use.
 - **Voice profiles, optional and experimental:** say "set up my voice profile" to an Echo. Each person then has their own conversation, long-term
   memory and searchable history. A voice it doesn't know gets a temporary conversation, forgotten after 60 seconds. Without a
   profile, everything works as before. See [Voice profiles](README.md#voice-profiles).

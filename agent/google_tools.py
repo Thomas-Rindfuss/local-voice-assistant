@@ -64,6 +64,23 @@ def has_account(person) -> bool:
     return bool(person) and file_of(person).exists()
 
 
+def people() -> list[str]:
+    """Who has connected their own account."""
+    found = []
+    for file in sorted(FOLDER.glob("person-*.bin")):
+        try:
+            found.append(load_sign_in(file)["person"])
+        except (NotConnected, KeyError):
+            continue
+    return found
+
+
+def page_person() -> str | None:
+    """Whose own account the web page uses, if any."""
+    connected = people()
+    return connected[0] if len(connected) == 1 else next((p for p in connected if key_of(p) == key_of(home_settings.PAGE_PERSON)), None)
+
+
 def asked_by(person: str | None = None, page=False, routine=False) -> None:
     """Who the next request is from. person is None for a voice that wasn't clearly recognised.
     routine: it is a step of a routine, and person is its owner, if it has one with an account."""

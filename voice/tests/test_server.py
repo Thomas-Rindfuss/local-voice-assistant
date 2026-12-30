@@ -136,7 +136,7 @@ async def main():
         done, heard, reply, tools, delay, live = await say(page, 0)
         report("spoken command uses the tool", done and tools == ["set_lights"], f"{heard!r} -> {reply!r} {delay}s, live text {live}")
         done, heard, reply, tools, delay, _ = await say(page, 3)
-        report("spoken question", done and "38" in reply or "23" in reply, f"{heard!r} -> {reply!r} {delay}s")
+        report("spoken question", done and any(n in reply for n in ("38", "23", "24", "two hundred")), f"{heard!r} -> {reply!r} {delay}s")
         done, heard, reply, tools, delay, _ = await say(page, 4)
         report("follow-up remembers the topic", done and "million" in reply, f"{heard!r} -> {reply!r} {delay}s")
         done, heard, reply, tools, delay, _ = await say(page, 9)

@@ -336,6 +336,7 @@ class EchoLink:
                 text, (person, found, sure) = await asyncio.gather(
                     self.engines.transcribe(audio), asyncio.to_thread(who.identify, audio, current))
                 print(f"{self.name} voice: {found}", flush=True)
+                self.engines.heard_as[self.name] = found
                 if person != self.person:  # somebody else, or it can't tell any more
                     self.person, self.trusted_until = person, 0
             else:

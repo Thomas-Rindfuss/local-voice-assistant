@@ -50,6 +50,19 @@ It costs nothing. If Google offers a free trial or asks for a card, you can skip
 You do this only once. Everyone else in your home can use the same app to connect their own account.
 """
 
+NOTICE = """
+Before you connect: this is optional, and it is your choice.
+
+ - Anyone who can open the assistant's web page on this PC can try routines that read this email and calendar, and see the
+   answer. Connect it only if you trust the people who use this PC.
+ - What is in the emails and the calendar can show up in the activity log while "Full details, for debugging" is switched
+   on under Settings. It is off unless someone switches it on. Without it, the log keeps only that they were read, and when.
+ - What the assistant tells you about them is also kept in its saved conversation.
+ - The log, the conversations and the language model are all on this PC. Nothing of them goes to the cloud.
+
+To undo it later, delete its file in agent\\google, and remove the app's access at https://myaccount.google.com/connections
+"""
+
 
 def client() -> dict | None:
     google.FOLDER.mkdir(exist_ok=True)
@@ -180,7 +193,11 @@ def main(ask=input) -> None:
         print("\nWhose Google account do you want to connect? They need a voice profile first: say \"set up my voice profile\" to an Echo.")
         person = choose(names, ask)
         print(f"\nSign in with {person}'s own Google account. If the browser shows another one, choose Use another account.")
-    print("Your browser will open Google's sign-in page.")
+    print(NOTICE)
+    if not agreed(ask, "Do you want to connect it?"):
+        print("Nothing was changed.")
+        return
+    print("\nYour browser will open Google's sign-in page.")
     print("Google will warn that it hasn't verified the app. That is normal, because it's your own: choose Advanced, then Go to it.")
     print("Tick both boxes, so it can read your email and your calendar.")
     result = sign_in(details)

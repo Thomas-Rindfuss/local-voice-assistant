@@ -28,15 +28,20 @@ import numpy as np
 import uvicorn
 from strands import tool
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+import admin
+import echo
 import google_tools
 import home_agent
 import home_settings
 import speech
+import places
 import timers
-from guard import PRIVATE
+import weather
+import who
+from activity import Activity, Entry, reads_private
+from guard import PRIVATE, REMOVED
 from history import History, key_of
 from home_agent import build_agent
 from alerts import Alerts
@@ -90,10 +95,12 @@ def thinking(effort):
 class Engines:
     """Models shared by the whole server, loaded once."""
 
+    activity, entry, heard_as = None, None, {}  # the log, the request that is being answered, and Echo -> how alike the last voice was to each profile
+
     def __init__(self, session="voice"):
         self.turn = TurnDetector()
         self.transcriber = Transcriber()
-        self.voice = Voice()
+        self.voice = Voice(home_settings.SPEAKING_VOICE)
         self.who = Voices(home_agent.DATA / "voices", google_tools.has_account) if VOICE_MODEL.exists() else None
         self.listen_pool = ThreadPoolExecutor(1)  # speech to text: one job at a time
         self.speak_pool = ThreadPoolExecutor(1)  # text to speech: one job at a time
@@ -102,6 +109,8 @@ class Engines:
         self.quick = None if os.environ.get("MUSE_QUICK") == "0" else Quick(home_agent.DATA, self.transcriber.favour)
         self.routines = Book(home_agent.DATA, lambda text: self.quick.alone(text) is not None) if self.quick else None
         self.agent = self.build(session)  # for the page, and for everyone while there are no voice profiles
+        self.heard_as = {}
+        self.activity = Activity(home_agent.DATA, home_settings.ACTIVITY_DAYS)
         self.people, self.guests = {}, {}  # name -> agent, and Echo -> [agent, when it last replied]
         if self.quick:
             self.quick.keep_fresh()
@@ -126,6 +135,22 @@ class Engines:
             extra_tools=tools,
             memory=memory,
         )
+
+    def apply_settings(self):
+        """Use what was just changed on the Settings page. The modules keep their own copy of these."""
+        global GUEST_S
+        voices, speech.CLOCK_24 = home_settings.VOICES, home_settings.CLOCK_24
+        weather.HOME = places.HOME = home_settings.HOME
+        who.SURE, who.OTHER = voices["match"], voices["mismatch"]
+        echo.SAME_PERSON_S, GUEST_S = voices["same_person_seconds"], voices["forget_unknown_seconds"]
+        for agent in (self.agent, *self.people.values(), *(guest[0] for guest in self.guests.values())):
+            agent.model.update_config(params={**agent.model.get_config()["params"], **thinking(home_settings.THINKING["questions"])})
+        self.activity.days = home_settings.ACTIVITY_DAYS
+        self.activity.prune()
+
+    async def speak_with(self, name):
+        """Change the voice, between two sentences. Raises an exception if it can't be loaded, and then the old one stays."""
+        await asyncio.get_running_loop().run_in_executor(self.speak_pool, self.voice.use, name)
 
     def profile_tool(self):
         @tool
@@ -168,12 +193,34 @@ class Engines:
         return asyncio.get_running_loop().run_in_executor(self.listen_pool, self.transcriber, audio)
 
     async def ask(self, text, stop, wake_word=False, place="", agent=None):
+        """answer(), written down in the activity log."""
+        agent = agent or self.agent
+        person, profiles = getattr(agent, "person", None), bool(self.who and self.who.known)
+        entry = self.entry = Entry(text, place, person, self.heard_as.get(place, "") if profiles else "", reads_private(getattr(agent, "messages", [])),
+                                   unknown=profiles and bool(place) and not person, full=home_settings.FULL_DETAILS)
+        try:
+            async for event in self.answer(text, stop, wake_word, place, agent):
+                entry.saw(event)
+                yield event
+        except Exception as e:
+            entry.trouble += f"It stopped with an error: {type(e).__name__}. "
+            raise
+        finally:
+            self.finish(entry, stop)
+
+    def finish(self, entry, stop):
+        entry.stopped, entry.full = stop.is_set(), entry.full and home_settings.FULL_DETAILS  # it may have been switched off meanwhile
+        if self.entry is entry:  # an abandoned request can end after the next one began
+            self.entry = None
+        if self.activity:
+            self.activity.add(entry)
+
+    async def answer(self, text, stop, wake_word=False, place="", agent=None):
         """Answer a request, by rule if it is a simple command and otherwise with the model. Yields the agent's events.
 
         The caller holds agent_lock. Without the wake word (a follow-up, or the page), "gym lights off" may be the TV.
         place is the name of the Echo it was said to, or empty for the page. agent holds the conversation it belongs to.
         """
-        agent = agent or self.agent
         began, quick = time.perf_counter(), self.quick
         timers.here = place
         google_tools.asked_by(getattr(agent, "person", None), page=not place)
@@ -210,7 +257,10 @@ class Engines:
         if stop.is_set():
             return
         # From here on it is finished whatever happens, and never handed to the model, which might do it twice.
+        self.entry.by = "rule"
+        self.entry.next_step()
         calls, reply = await asyncio.to_thread(quick.run, plan)
+        self.entry.did(calls)
         messages = as_messages(text, calls, reply)
         for part in messages[1]["content"]:
             yield {"event": {"contentBlockStart": {"start": {"toolUse": part["toolUse"]}}}}
@@ -234,6 +284,7 @@ class Engines:
     async def routine_turn(self, text, turn, stop, place, agent):
         """Someone said a routine's phrase, or answered a question about one. Yields events, like ask()."""
         what, routine = turn
+        self.entry.by = "routine"
         if stop.is_set():
             return
         began, reply, calls, used, trouble = time.perf_counter(), "", [], set(), ""
@@ -244,6 +295,7 @@ class Engines:
             reply = routine
             yield {"data": reply + " "}
         else:
+            self.entry.routine = routine["name"]
             async for event in self.run_routine(routine, stop, calls, used):
                 reply += event.get("data", "")
                 trouble += event.get("trouble", "")
@@ -254,8 +306,13 @@ class Engines:
                 yield {"data": reply + " "}
         reply = reply.strip()
         self.quick.note(text, "routine", [c[0] for c in calls] + sorted(used), time.perf_counter() - began)
-        await self.remember(agent, self.exchange(text, calls, reply))
+        await self.remember(agent, self.exchange(text, calls + self.private_calls(used), reply))
         self.keep(agent, text, reply, used)
+
+    @staticmethod
+    def private_calls(used):
+        """Leave a trace in the conversation that the reply is about something private, so that the activity log leaves out what follows."""
+        return [(name, {}, REMOVED) for name in sorted(used & PRIVATE)]
 
     @staticmethod
     def exchange(text, calls, reply):
@@ -269,8 +326,11 @@ class Engines:
         Adds what was done to calls, and the names of the tools the model used to used."""
         quick, orders, before = self.quick, {}, {}
         quick.remember([])
+        entry = self.entry or Entry()
         for step in routine["steps"]:
             (kind, words), = step.items()
+            entry.note(f"{kind}: {words.strip()}")
+            entry.next_step()
             if kind == "do":  # finished even if someone interrupts, so the home isn't left half done
                 try:
                     plan = await asyncio.to_thread(quick.alone, words)
@@ -282,6 +342,7 @@ class Engines:
                     yield {"data": f"I couldn't do this step: {words.strip().rstrip('.')}. ", "trouble": f"couldn't {words}. ", "quiet": True}
                     continue
                 calls += done
+                entry.did(done)
                 if quick.change:
                     orders |= {order[0]: order for order in quick.change.orders}
                     before = quick.change.before | before
@@ -328,23 +389,30 @@ class Engines:
                 return
             yield event
 
-    async def run_due(self, routine):
-        """The steps of a timed routine. Devices are switched without a word. Returns what tell_due() has to say."""
+    async def run_due(self, routine, by="timed"):
+        """The steps of a timed routine, or of one that is tried from the page. Devices are switched without a word.
+        Returns what tell_due() has to say."""
         stop, calls, used, said, trouble = threading.Event(), [], set(), "", ""
         limit = asyncio.get_running_loop().call_later(ROUTINE_S, stop.set)
         where = routine.get("speak_on")
         try:
             async with self.agent_lock:
+                entry = self.entry = Entry(place=where if isinstance(where, str) and where != "all" else "", person=routine.get("person"), by=by, routine=routine["name"],
+                                           full=home_settings.FULL_DETAILS)
                 timers.here = where if isinstance(where, str) and where != "all" else ""
                 google_tools.asked_by(routine.get("person"), routine=True)  # nobody else can make or change one of theirs
-                async for event in self.run_routine(routine, stop, calls, used, True):
-                    trouble += event.get("trouble", "")
-                    if not event.get("quiet"):
-                        said += event.get("data", "")
+                try:
+                    async for event in self.run_routine(routine, stop, calls, used, True):
+                        entry.saw(event)
+                        trouble += event.get("trouble", "")
+                        if not event.get("quiet"):
+                            said += event.get("data", "")
+                finally:
+                    self.finish(entry, stop)
                 self.quick.remember([])  # nobody said it just now, so "undo that" can't mean it
         finally:
             limit.cancel()
-        return said.strip(), trouble, calls
+        return said.strip(), trouble, calls + self.private_calls(used)
 
     async def tell_due(self, routine, alerts, said, trouble, calls):
         """Say what a timed routine found, once it is quiet."""
@@ -672,7 +740,8 @@ async def lifespan(app):
         print(f"Connecting to {link.name} at {link.host}...", flush=True)
     echos = [asyncio.create_task(link.run()) for link in links]
     teller = Alerts(app.state.engines.voice.rate, links, lambda: app.state.current, app.state.engines.quick)
-    background = [asyncio.create_task(teller.run())]
+    app.state.links, app.state.started, app.state.trying, app.state.voice_lock = links, time.time(), set(), asyncio.Lock()
+    background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines))]
     if app.state.engines.routines:
         background.append(asyncio.create_task(RoutineClock(app.state.engines, teller).run()))
     print(f"Ready: http://localhost:{PORT}  (close this window to stop)", flush=True)
@@ -687,12 +756,9 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.state.open_page = False
+app.include_router(admin.router)
+app.middleware("http")(admin.only_our_page(lambda: ORIGINS))
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
-
-
-@app.get("/")
-async def page():
-    return FileResponse(HERE / "page.html", headers={"Cache-Control": "no-store"})
 
 
 @app.websocket("/ws")

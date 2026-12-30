@@ -16,6 +16,8 @@ import transcribe_cpp
 from pocket_tts import TTSModel
 from transformers import WhisperFeatureExtractor
 
+import voices
+
 RATE = 16000  # microphone sample rate
 WINDOW = 512  # samples per speech-detector step (32 ms)
 MS = 32  # the same step in milliseconds
@@ -92,17 +94,26 @@ class Transcriber:
 class Voice:
     """Pocket TTS: text to speech, streamed. Use from one thread at a time."""
 
-    def __init__(self, name="alba"):
+    def __init__(self, name=voices.USUAL):
         self._model = TTSModel.load_model(language="english")
-        self._voice = self._model.get_state_for_audio_prompt(name)
+        try:
+            self.use(name if name in voices.VOICES and voices.here(name) else voices.USUAL)
+        except Exception as e:
+            print(f"The voice {name} couldn't be used, so the usual one is: {e!r}", flush=True)
+            self.use(voices.USUAL)
         self.rate = self._model.sample_rate
+
+    def use(self, name):
+        """Speak with this voice from the next sentence on. It has to be downloaded already."""
+        state = self._model.get_state_for_audio_prompt(name if name == voices.USUAL else voices.file_of(name))
+        self._voice, self.name, self._gain = state, name, voices.VOICES[name].gain
 
     def stream(self, text, stop: threading.Event):
         """Yield 16-bit audio chunks until finished or stopped."""
         for chunk in self._model.generate_audio_stream(self._voice, text, stop=stop):
             if stop.is_set():
                 return
-            yield (np.clip(chunk.numpy(), -1, 1) * 32767).astype("<i2").tobytes()
+            yield (np.clip(chunk.numpy() * self._gain, -1, 1) * 32767).astype("<i2").tobytes()
 
 
 # "live" as in "not offline" rhymes with "five", but the voice says it as in "I live here".

@@ -1,6 +1,7 @@
 """What is particular to your home, read from settings.json in the main folder. Every setting is optional.
 
-Copy settings.example.json to settings.json and fill in what you use. Restart the voice server after a change.
+Copy settings.example.json to settings.json and fill in what you use. Restart the voice server after changing the file by hand.
+What the Settings page changes takes effect at once: see change() here, and apply_settings() in the voice server.
 """
 
 import json
@@ -33,14 +34,19 @@ def _home(found: dict) -> tuple[float, float, str] | None:
     return round(lat, 2), round(lon, 2), str(found.get("city") or "").strip() or "your area"
 
 
+VOICE_LIMITS = {  # the usual value, the lowest and the highest
+    "match": (0.4, 0.2, 0.9),  # at least this alike: it is that person. Higher is stricter
+    "mismatch": (0.25, 0.0, 0.9),  # less alike than this: someone else has taken over
+    "same_person_seconds": (60, 0, 3600),  # after a clearly recognised voice, an unclear one is the same person's
+    "forget_unknown_seconds": (60, 5, 86400),  # after its last reply, an unknown voice's conversation is forgotten
+}
+LEVELS = ("none", "low", "medium", "high")
+MOST_DAYS = 90  # the longest the activity log can be kept
+
+
 def _voices(found: dict) -> dict:
     """How voice profiles behave. A value that makes no sense is reported, and the usual one is used."""
-    usual = {
-        "match": (0.4, 0.2, 0.9),  # at least this alike: it is that person. Higher is stricter
-        "mismatch": (0.25, 0.0, 0.9),  # less alike than this: someone else has taken over
-        "same_person_seconds": (60, 0, 3600),  # after a clearly recognised voice, an unclear one is the same person's
-        "forget_unknown_seconds": (60, 5, 86400),  # after its last reply, an unknown voice's conversation is forgotten
-    }
+    usual = VOICE_LIMITS
     given = found.get("voices") or {}
     result = {name: value for name, (value, _, _) in usual.items()}
     if not isinstance(given, dict):
@@ -64,7 +70,7 @@ def _thinking(found: dict) -> dict:
     result = {"questions": "low", "timed_routines": "high"}
     given = found.get("thinking")
     for name, value in given.items() if isinstance(given, dict) else [] if given is None else [("thinking", given)]:
-        if name in result and value in ("none", "low", "medium", "high"):
+        if name in result and value in LEVELS:
             result[name] = value
         else:
             print(f'settings.json: "{name}": {value!r} isn\'t known. Inside "thinking", "questions" and "timed_routines" can be '
@@ -72,14 +78,53 @@ def _thinking(found: dict) -> dict:
     return result
 
 
+def _days(found: dict) -> int:
+    """How many days the activity log is kept. 0 keeps none."""
+    days = found.get("activity_days", 7)
+    if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= MOST_DAYS:
+        print(f'settings.json: "activity_days" should be a whole number from 0 to {MOST_DAYS}, so 7 is used', flush=True)
+        return 7
+    return days
+
+
+def _use(found: dict) -> None:
+    """The settings that can change while it runs."""
+    global HOME, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE
+    HOME = _home(found)  # (latitude, longitude, city), or None if not filled in
+    CLOCK_24 = str(found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
+    VOICES = _voices(found)
+    THINKING = _thinking(found)
+    ACTIVITY_DAYS = _days(found)
+    SPEAKING_VOICE = str(found.get("speaking_voice") or "alba").strip().lower()  # one of those in voice/voices.py
+    FULL_DETAILS = found.get("activity_full_details") is True  # also log what is private, to find out what went wrong
+
+
+def change(new: dict) -> None:
+    """Put these in settings.json, leave everything else in it as it is, and use them from now on.
+    Raises ValueError if the file has a mistake in it, because saving would then lose what is in it."""
+    try:
+        found = json.loads(FILE.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        found = {}
+    if not isinstance(found, dict):
+        raise ValueError("it should start with { and end with }")
+    for name, value in new.items():
+        old = found.get(name)
+        found[name] = {**old, **value} if isinstance(value, dict) and isinstance(old, dict) else value
+    temporary = FILE.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(found, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        temporary.replace(FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _use(found)
+
+
 _found = _load()
-HOME = _home(_found)  # (latitude, longitude, city), or None if not filled in
+_use(_found)
 HUE_ONE_ROOM = str(_found.get("hue_one_room") or "").strip()
 DEVICE_NETWORK = str(_found.get("device_network") or "").strip()
 TUYA_CLIENT_ID = str(_found.get("tuya_client_id") or "").strip()
 TUYA_SCHEMA = str(_found.get("tuya_schema") or "").strip()
 PAGE_PERSON = str(_found.get("page_person") or "").strip()  # whose Google account the web page uses, if there are several
-CLOCK_24 = str(_found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
-VOICES = _voices(_found)
-THINKING = _thinking(_found)
 NO_HOME = "The home location isn't set up. Ask which town they mean, or tell the user to fill in settings.json."
