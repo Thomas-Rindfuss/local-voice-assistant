@@ -39,6 +39,7 @@ hue.ONE_ROOM = "Kitchen"
 home.kasa.found = {k: {"address": k, "id": k, "name": n, "on": True, "brightness": 40} for k, n in (("gym", "Gym lights"), ("bed", "Bedroom lights"))}
 
 import admin
+import helper
 import server
 import speech
 import voices
@@ -111,6 +112,7 @@ state = server.app.state
 state.engines, state.current, state.started, state.trying, state.voice_lock = engines, None, time.time() - 7300, set(), asyncio.Lock()
 state.links = [SimpleNamespace(name="Kitchen", host="192.0.2.10", writer=object()), SimpleNamespace(name="Attic", host="192.0.2.11", writer=None)]
 admin._model_ready = lambda: "ready"
+engines.helper = helper.Helper(engines, state.links)
 page = TestClient(server.app, base_url=OURS)
 NIGHT = {"name": "Good night", "description": "Turns off the gym and dims the bedroom", "phrases": ["good night", "time for bed"],
          "steps": [{"do": "turn off the gym lights"}, {"do": "set the bedroom lights to 10 percent"}]}

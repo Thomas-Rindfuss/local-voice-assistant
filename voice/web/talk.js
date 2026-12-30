@@ -13,12 +13,14 @@ let ws, serverState = "listening", muted = false, connected = false, replaced = 
 let mic = null, micCtx = null, outCtx = null, outRate = 24000;
 let level = 0, turnNow = 0, playAt = 0, sources = new Set(), ended = 0;
 let partial = null, bubble = null, bubbleTurn = 0;
+let aside = null;  // set while the microphone is for the chat in the corner (helper.js)
 
 // ---- display ----
 function show() {
   let s = replaced ? "replaced" : !connected ? (everConnected || tries > 2 ? "lost" : "connecting") : serverState;
   if (connected && !replaced && s === "listening") s = !mic ? "off" : muted ? "muted" : s;
   document.body.dataset.state = s;
+  aside?.state(s);
   let [title, hint] = LABELS[s];
   if (s === "listening" && $("ptt").checked) hint = "Hold the button or Space to talk.";
   if (s === "hearing" && $("ptt").checked) hint = "Let go when you're done.";
@@ -39,7 +41,7 @@ setInterval(() => { level *= .85; $("dot").style.setProperty("--level", Math.min
 
 // ---- connection ----
 const send = m => ws?.readyState === 1 && ws.send(JSON.stringify(m));
-const sendSettings = () => send({ type: "settings", pause: $("pause").value, push_to_talk: $("ptt").checked });
+const sendSettings = () => send({ type: "settings", pause: $("pause").value, push_to_talk: $("ptt").checked && !aside, helping: !!aside });
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
@@ -48,6 +50,7 @@ function connect() {
   ws.onmessage = e => typeof e.data === "string" ? handle(JSON.parse(e.data)) : play(e.data);
 }
 function handle(m) {
+  if (aside && ["heard", "partial", "interrupt"].includes(m.type)) { if (m.type === "interrupt") silence(m.turn); return aside[m.type](m); }
   if (m.type === "hello") outRate = m.rate;
   else if (m.type === "state") { serverState = m.state; show(); }
   else if (m.type === "partial") {
@@ -63,9 +66,9 @@ function handle(m) {
   } else if (m.type === "tool") { add("note", "Used " + m.name.replaceAll("_", " ")); bubble = null; }
   else if (m.type === "timing") $("hint").textContent = `Replied in ${(m.ms / 1000).toFixed(1)}s. Talk over it to interrupt.`;
   else if (m.type === "reply_end") { ended = m.turn; checkPlayed(); }
-  else if (m.type === "interrupt") { silence(); partial = bubble = null; }
+  else if (m.type === "interrupt") { silence(m.turn); partial = bubble = null; }
   else if (m.type === "error") add("msg error", m.text);
-  else if (m.type === "replaced") { replaced = true; stopMic(); show(); }
+  else if (m.type === "replaced") { replaced = true; aside?.lost(); stopMic(); show(); }
 }
 
 // ---- playback ----
@@ -84,9 +87,9 @@ function play(data) {
   src.onended = () => { sources.delete(src); checkPlayed(); };
 }
 function checkPlayed() { if (ended && !sources.size) { send({ type: "played", turn: ended }); ended = 0; } }
-function silence() {
+function silence(turn = 0) {  // turn: the one that was interrupted. Sound of it that is still on its way isn't played
   for (const s of sources) { s.onended = null; try { s.stop(); } catch {} }
-  sources.clear(); playAt = 0; ended = 0; turnNow++;
+  sources.clear(); playAt = 0; ended = 0; turnNow = Math.max(turnNow, turn + 1);
 }
 
 // ---- microphone ----
@@ -105,11 +108,11 @@ async function startMic() {
       ws.send(data.buffer);
       if (serverState !== "speaking") { let p = 0; for (const v of data) p = Math.max(p, Math.abs(v)); level = Math.max(level, p / 32768 / 2); }
     };
-    stream.getTracks()[0].onended = () => { stopMic(); add("msg error", "The microphone was disconnected. Press Start to try again."); show(); };
+    stream.getTracks()[0].onended = () => { stopMic(); (aside?.error ?? (text => add("msg error", text)))("The microphone was disconnected. Press the button to try again."); show(); };
     mic = stream;
   } catch (e) {
     stopMic();
-    add("msg error", e.name === "NotAllowedError" ? "The microphone is blocked. Allow it using the icon beside the address, then press Start again."
+    (aside?.error ?? (text => add("msg error", text)))(e.name === "NotAllowedError" ? "The microphone is blocked. Allow it using the icon beside the address, then press Start again."
       : e.name === "NotFoundError" ? "No microphone was found. Plug one in, then press Start again."
       : "The microphone couldn't start: " + e.message);
   }
@@ -141,12 +144,12 @@ function say(text) {
 for (const b of document.querySelectorAll(".tries button")) b.onclick = () => say(b.textContent);
 let down = false;
 function talk(on) {
-  if (on === down || (on && (!mic || muted || !$("ptt").checked))) return;
+  if (on === down || (on && (aside || !mic || muted || !$("ptt").checked))) return;
   down = on; $("talk").classList.toggle("down", on); send({ type: "talk", down: on });
 }
 $("talk").onpointerdown = e => { $("talk").setPointerCapture(e.pointerId); talk(true); };
 $("talk").onpointerup = $("talk").onpointercancel = () => talk(false);
-const spaceTalks = e => e.code === "Space" && document.body.dataset.view === "talk" && $("ptt").checked && mic && !["INPUT", "SELECT"].includes(e.target.tagName);
+const spaceTalks = e => e.code === "Space" && document.body.dataset.view === "talk" && $("ptt").checked && mic && !["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) && !e.target.closest?.("#helper");
 addEventListener("keydown", e => { if (spaceTalks(e)) { e.preventDefault(); talk(true); } });
 addEventListener("keyup", e => { if (e.code === "Space" && down) { e.preventDefault(); talk(false); } });
 addEventListener("blur", () => talk(false));

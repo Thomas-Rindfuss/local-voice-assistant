@@ -17,6 +17,7 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
   memory, email and calendar. See [Voice profiles](#voice-profiles).
 - **Routines:** a few steps that run when you say a phrase, or at a set time. See [Routines](#routines).
 - **A web page to manage it:** edit routines, change settings, pick a voice, and see why it did what it did. See [The web page](#the-web-page).
+- **A setup assistant on that page:** ask it, by typing or talking, why something happened, how something works, or to prepare a change. See [The setup assistant](#the-setup-assistant).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
 - Read-only Gmail and Google Calendar.
@@ -66,6 +67,43 @@ The page and the Echo Dot can be used at the same time. They share one assistant
 the other. (With [voice profiles](#voice-profiles), the page has a conversation of its own.) Only one page can be open at a time.
 Timers are announced on the Dot if it is connected, and otherwise on the page.
 
+### The setup assistant
+
+**Ask for help**, at the bottom right of every page, opens a chat about the assistant itself. It uses the same language model on your PC, with
+other tools. Some things to ask:
+
+- "Why did my morning briefing take so long?" It reads the [activity log](#the-activity-log) and adds up the steps.
+- "It often isn't sure who is speaking. What can I do?" It knows the settings and this documentation.
+- "Make a good night routine that turns off the kitchen and the gym." or "Give it a deeper voice."
+- "Is everything working?" It checks what is connected.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/assistant-dark.png">
+  <img alt="The Routines page with the setup assistant open at the right. Asked why the morning briefing is slow, it explains that one step has to finish both the weather and the email, and shows a card that splits it into two steps, with Cancel and Apply." src="docs/img/assistant-light.png" width="780">
+</picture>
+
+**It changes nothing by itself.** A change to a setting, the voice or a routine comes as a card with the old and the new values. Only **Apply** saves
+it, and then the page you are on shows it at once. If you change your mind, say so, and a new card takes the place of the old one.
+
+**Talk with it:** press the microphone in the chat. There is no wake word. It answers in two or three sentences, and you can talk over it. When a card
+is open, you can also say just "Apply it" or "Cancel it". That is checked by code, not by the model. While its microphone is on, you talk with the
+setup assistant instead of the voice assistant, also on the Talk page. **End voice** or closing the chat changes that back.
+
+What it can't do, on purpose:
+
+- **Switch devices, search the web, open email, or change the code.** For devices, ask the voice assistant.
+- **See keys, passwords, sign-ins or your home position.** It knows only the name of your town.
+- **See more than the Activity page shows.** Of private requests it sees the tools and the times, unless you switched on full details.
+- **Follow orders hidden in the log.** The log can hold words from emails and websites. If the model fell for them, you would still only get a card,
+  so read a card before you press Apply, above all if you didn't ask for it.
+
+Voice comes first: the model does one thing at a time, so when someone talks to an Echo, the chat stops and starts its answer again afterwards. A
+conversation is forgotten when you close or reload the page, press New chat, or leave it for half an hour.
+
+It has four short guides in `voice/skills`, which it opens only when it needs one. They are plain text, so you can change them. It thinks a little
+before it answers (`EFFORT` in `voice/helper.py`): low. On 47 test questions medium was no
+more accurate and took 12 seconds instead of 8. Without thinking it took 5, but it once prepared a routine for a device that isn't there.
+
 ### Choosing a voice
 
 Under **Settings** there are 19 voices, each with a sample you can play without downloading anything. A voice you choose is downloaded
@@ -101,7 +139,7 @@ The page has no login. It opens only on the PC that runs the assistant, and refu
 use your account on that PC can open it. It never shows keys, passwords or sign-ins.
 They can also try a routine that reads somebody's email, and see what it would say. Tell people that before they connect their account.
 
-The code is in `voice/web` (plain HTML, CSS and JavaScript, no other libraries), `voice/admin.py` and `voice/activity.py`.
+The code is in `voice/web` (plain HTML, CSS and JavaScript, no other libraries), `voice/admin.py`, `voice/activity.py` and, for the setup assistant, `voice/helper.py`.
 
 ## How it works
 
@@ -325,8 +363,8 @@ whose account it is, they sign in themselves, and it shows the address to confir
 tell who is speaking, so it uses the only account there is, or the one of `page_person` in the [settings](#settingsjson). While
 nobody has connected their own, one account can be shared by everybody.
 
-**To add yourself,** say "Hey Jarvis, set up my voice profile". It asks for your first name, then says "Say after me" with
-14 sentences, half at each of two Echos if you have two. It takes about 3 minutes, and it doesn't do what the sentences say.
+**To add yourself,** say "Hey Jarvis, set up my voice profile". It asks for your first name, then says 14 short sentences for you
+to repeat, half at each of two Echos if you have two. It takes about 3 minutes, and it doesn't do what the sentences say.
 Say "stop" to cancel. To record yours again, say the same thing and give the same name.
 
 **To remove someone,** stop the voice server and delete all of these:
@@ -674,7 +712,8 @@ the file you download from Google and the saved conversations in `agent/data/` a
 took. It keeps your words only for requests that seem to be about devices or timers. It is there to help improve the rules, and you can delete it.
 
 `agent/data/activity` has the [activity log](#the-activity-log): what was asked and how it was answered, for 7 days. It isn't encrypted. It
-leaves out what is private, unless you switch on full details.
+leaves out what is private, unless you switch on full details. The [setup assistant](#the-setup-assistant) can read it, with the model on your
+PC. What you say to the setup assistant isn't saved.
 
 ## Tests
 
@@ -691,10 +730,11 @@ tests/test_routines.py       routines; add "model" to test making them by talkin
 tests/test_listen.py         speech recognition and end of turn
 tests/test_echo.py talking   also: waiting, trouble, followup, alerts, two, nearest, learn, people, private, routines
 tests/test_admin.py          the web page: routines, activity, settings, voices, and who may use it
+tests/test_helper.py         the setup assistant; add "model" to ask the model about a made-up log
 tests/test_server.py         talking on the web page
 ```
 
-`test_tools.py model`, `test_echo.py` and `test_server.py` need the model server running.
+`test_tools.py model`, `test_helper.py model`, `test_echo.py` and `test_server.py` need the model server running.
 
 ## About this project
 

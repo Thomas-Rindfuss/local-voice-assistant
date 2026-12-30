@@ -3,6 +3,13 @@
 What you would notice when using or setting up the assistant, newest first. The full list is in the
 [commits](https://github.com/Thomas-Rindfuss/local-voice-assistant/commits/main).
 
+## 30 December 2026
+
+- **A setup assistant on the web page:** "Ask for help" at the bottom right opens a chat that explains what the assistant did, answers questions
+  about setting it up, and prepares changes to settings, the voice and routines. You can type or talk. It saves nothing until you press Apply. See
+  [The setup assistant](README.md#the-setup-assistant).
+- **Email by the hour:** "unread emails from the past 24 hours" now means exactly that, at any time of day, and leaves out promotions.
+
 ## 29 December 2026
 
 - **Pages to manage it:** the web page now also has Routines, Activity, Settings and Status, and a new look that fits small screens. Settings

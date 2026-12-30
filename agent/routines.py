@@ -342,6 +342,32 @@ class Book:
         exact = [(f, r) for f, r in routines if wanted in {key(r["name"]), *map(key, phrases_of(r))}]
         return exact or [(f, r) for f, r in routines if wanted and wanted in key(r["name"])]
 
+    def edited(self, old, name, description="", phrases=None, time_24h="", days="", steps=None, speak_on="", new_name="", switched_on=None) -> dict:
+        """The routine with what the model gave filled in. old is None for a new one. It isn't checked yet."""
+        new = dict(old or {"name": name.strip()[:60], "description": ""})
+        if new_name.strip():
+            new["name"] = new_name.strip()[:60]
+        if description.strip():
+            new["description"] = description.strip()[:200]
+        if phrases is not None:
+            new["phrases"] = [p.strip() for p in phrases if p.strip()]
+        if time_24h.strip():
+            new["time"] = "" if time_24h.strip().lower() == "none" else time_24h.strip().zfill(5)
+        if days.strip():
+            listed = [d for d in re.split(r"[,\s]+(?:and\s+)?", days.strip().lower()) if d]
+            new["days"] = listed[0] if len(listed) == 1 and listed[0] in DAY_SETS else listed
+        if speak_on.strip():
+            new["speak_on"] = "all" if speak_on.strip().lower() == "all" else speak_on.strip()
+        if switched_on is not None:
+            new["on"] = switched_on
+        if steps is not None:
+            new["steps"] = []
+            for step in filter(None, map(str.strip, steps)):
+                m = re.match(r"(do|ask|say)\s*:\s*(.+)", step, re.I | re.S)
+                kind, words = (m[1].lower(), m[2]) if m else ("do" if self.understood(step) else "ask", step)
+                new["steps"].append({kind: words})
+        return new
+
     def tools(self, person: str | None = None, known=lambda: ()) -> list:
         """person is who is speaking, and known gives the people whose voices are known."""
 
@@ -410,28 +436,7 @@ class Book:
                     return "There is no routine with that name. " + find_routines()
                 self.offers[timers.here] = ("delete", old, file, time.monotonic())
                 return f"NOT deleted yet. Ask the user: Shall I delete the {old['name']} routine?"
-            new = dict(old or {"name": name.strip()[:60], "description": ""})
-            if new_name.strip():
-                new["name"] = new_name.strip()[:60]
-            if description.strip():
-                new["description"] = description.strip()[:200]
-            if phrases is not None:
-                new["phrases"] = [p.strip() for p in phrases if p.strip()]
-            if time_24h.strip():
-                new["time"] = "" if time_24h.strip().lower() == "none" else time_24h.strip().zfill(5)
-            if days.strip():
-                listed = [d for d in re.split(r"[,\s]+(?:and\s+)?", days.strip().lower()) if d]
-                new["days"] = listed[0] if len(listed) == 1 and listed[0] in DAY_SETS else listed
-            if speak_on.strip():
-                new["speak_on"] = "all" if speak_on.strip().lower() == "all" else speak_on.strip()
-            if switched_on is not None:
-                new["on"] = switched_on
-            if steps is not None:
-                new["steps"] = []
-                for step in filter(None, map(str.strip, steps)):
-                    m = re.match(r"(do|ask|say)\s*:\s*(.+)", step, re.I | re.S)
-                    kind, words = (m[1].lower(), m[2]) if m else ("do" if self.understood(step) else "ask", step)
-                    new["steps"].append({kind: words})
+            new = self.edited(old, name, description, phrases, time_24h, days, steps, speak_on, new_name, switched_on)
             if new.get("time") and not new.get("speak_on") and timers.here and any("do" not in s for s in new["steps"]):
                 new["speak_on"] = timers.here
             # One that reads email or the calendar belongs to the person who makes it, and uses their account.

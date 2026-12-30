@@ -870,7 +870,9 @@ async def learn():
 
 
 async def people():
+    import home_settings
     import server
+    home_settings.FULL_DETAILS = False  # it may be on in settings.json, and then unknown voices are kept in the activity log
     engines, a, b, tools, words, spoken = await two_dots()
     done, heard, _ = await a.ask(clip(0))
     report("no profiles: the shared conversation, as before", done and tools == ["set_lights"] and engines.agent.messages

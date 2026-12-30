@@ -389,7 +389,7 @@ def _whose(sender: str, which: str) -> tuple[list[str], str]:
 
 
 @tool
-def check_email(day: str = "", days: int = 1, sender: str = "", which: str = "", search: str = "") -> str:
+def check_email(day: str = "", days: int = 1, hours: int = 0, unread: bool = False, sender: str = "", which: str = "", search: str = "") -> str:
     """Open the user's emails and get what they say, to brief the user on them. Read-only: it can't send, delete or change email.
 
     With nothing filled in, it opens the unread emails of the last three days. If the user names a day, always fill in day:
@@ -398,18 +398,23 @@ def check_email(day: str = "", days: int = 1, sender: str = "", which: str = "",
     Args:
         day: "today", "yesterday", a past weekday like "friday", or a date as YYYY-MM-DD
         days: How many days to cover, counting back from day. "Today or yesterday" is day "today" and days 2. "This week" is days 7.
+        hours: For "the past 24 hours" or "less than 12 hours old", how many hours. Leave day and days out then, because a day starts at midnight.
+        unread: True if they ask for unread email only
         sender: A person or company, if they ask for email from someone, like "Nina". Its address is looked up and remembered.
         which: Only when they have just said which sender with that name they mean, or that it was the wrong one: their last name,
             address, or "all"
-        search: Only if they ask for certain emails: a Gmail search such as "invoice", "subject:trip" or "is:unread"
+        search: Only if they ask for certain emails: a Gmail search such as "invoice" or "subject:trip"
     """
     search, asked = search.strip(), " ".join(sender.split())[:80]
     try:
         last = _past_day(day)
     except ValueError:
         return "Refused: day must be today, yesterday, a weekday or YYYY-MM-DD."
-    days = max(1, min(int(days), 31))
-    dated = bool(day.strip()) or days > 1
+    days, hours = max(1, min(int(days), 31)), max(0, min(int(hours), 31 * 24))
+    words = search.lower().split()
+    if "is:unread" in words:  # meant as "unread", so not a search, which would also open promotions
+        unread, search = True, " ".join(w for w in search.split() if w.lower() not in ("is:unread", "in:inbox"))
+    dated = bool(day.strip() or hours) or days > 1
 
     def work():
         nonlocal search
@@ -422,16 +427,20 @@ def check_email(day: str = "", days: int = 1, sender: str = "", which: str = "",
             about = f" from {asked}{about}"
         begin = datetime.combine(last - timedelta(days=days - 1), datetime.min.time())
         end = datetime.combine(last + timedelta(days=1), datetime.min.time())
-        parts = [search or "in:inbox"]
+        if hours:
+            end = datetime.now() + timedelta(minutes=1)
+            begin = datetime.now() - timedelta(hours=hours)
+        parts = [search or "in:inbox"] + ["is:unread"] * (unread and bool(dated or search))
         if dated:
             parts.append(f"after:{int(begin.timestamp())} before:{int(end.timestamp())}")
             name = _day_was(last) if days == 1 else f"the {days} days up to {_day_was(last)}"
-            name = f" from {name}"
+            name = f" from the last {f'{hours} hours' if hours > 1 else 'hour'}" if hours else f" from {name}"
         else:
             parts += [] if search else ["is:unread newer_than:3d"]
             name = "" if search else " from the last three days"
-        kind = about if search else "" if dated else " unread"
-        what = f"emails{kind}{name}" if search or dated else f"unread emails{name}"
+        new = "unread " if unread or not (search or dated) else ""
+        kind = about if search else ""
+        what = f"{new}emails{kind}{name}"
         rest = ""
         if search:
             ids, count = _ids(" ".join(parts))
@@ -456,7 +465,7 @@ def check_email(day: str = "", days: int = 1, sender: str = "", which: str = "",
         if note:
             lines.append(note)
         return (f"There are {count} {what}, newest first.{rest} {BRIEF}\nEMAILS, {WARNING}" if len(ids) > 1 else
-                f"There is 1 email{kind}{name}.{rest} Tell the user what it says.\nEMAIL, {WARNING}") + "\n\n".join(lines)
+                f"There is 1 {new}email{kind}{name}.{rest} Tell the user what it says.\nEMAIL, {WARNING}") + "\n\n".join(lines)
 
     return _friendly(work)
 

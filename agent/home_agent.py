@@ -72,6 +72,14 @@ def load_api_key() -> str:
     return key or (HERE.parent / "api-key.txt").read_text().strip()
 
 
+def thinking(effort):
+    """Model settings for how long it thinks before it answers. It is silent meanwhile. "low" takes about a second and gets sums and
+    clock times right that it gets wrong without. More than that only made it slower."""
+    if effort == "none":
+        return {"extra_body": {"thinking_budget_tokens": 0}}
+    return {"max_tokens": 8000, "extra_body": {"chat_template_kwargs": {"reasoning_effort": effort}}}
+
+
 def build_agent(session: str | None, *, extra_prompt="", callback_handler=print_reply, params=None, extra_tools=(), memory: str | None = "home") -> Agent:
     """session is the name of the saved conversation to go on with, or None for one that isn't saved.
     memory is the name of the store for lasting facts, or None for none."""

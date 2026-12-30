@@ -34,6 +34,7 @@ import admin
 import echo
 import google_tools
 import home_agent
+import helper
 import home_settings
 import speech
 import places
@@ -43,7 +44,7 @@ import who
 from activity import Activity, Entry, reads_private
 from guard import PRIVATE, REMOVED
 from history import History, key_of
-from home_agent import build_agent
+from home_agent import build_agent, thinking
 from alerts import Alerts
 from echo import EchoLink, load_settings
 from quick import Change, Quick, as_messages, close_off
@@ -84,17 +85,10 @@ ROUTINE_S = 180  # a timed routine is cut short after this long, so that it can'
 speech.CLOCK_24 = home_settings.CLOCK_24
 
 
-def thinking(effort):
-    """Model settings for how long it thinks before it answers. It is silent meanwhile. "low" takes about a second and gets sums and
-    clock times right that it gets wrong without. More than that only made it slower."""
-    if effort == "none":
-        return {"extra_body": {"thinking_budget_tokens": 0}}
-    return {"max_tokens": 8000, "extra_body": {"chat_template_kwargs": {"reasoning_effort": effort}}}
-
-
 class Engines:
     """Models shared by the whole server, loaded once."""
 
+    helper = None  # the chat on the page, which stops when the model is needed here
     activity, entry, heard_as = None, None, {}  # the log, the request that is being answered, and Echo -> how alike the last voice was to each profile
 
     def __init__(self, session="voice"):
@@ -240,6 +234,8 @@ class Engines:
             calls, reply = {}, ""
             if quick:
                 quick.begin()
+            if self.helper:
+                self.helper.step_aside()
             async for event in agent.stream_async(text, cancel_signal=stop):
                 reply += event.get("data", "")
                 if reply and event.get("message", {}).get("role") == "assistant":
@@ -382,6 +378,8 @@ class Engines:
         # Only the account of the person it belongs to. Otherwise somebody could add a step that reads out the email of whoever starts it.
         if key_of(google_tools.reader() or "") != key_of(person or ""):
             google_tools.asked_by(None, routine=True)
+        if self.helper:
+            self.helper.step_aside()
         events, end = agent.stream_async(words, cancel_signal=stop), time.monotonic() + ASK_S
         while True:
             try:
@@ -480,10 +478,12 @@ class Conversation:
         self.detector = SpeechDetector()
         self.send_lock = asyncio.Lock()
         self.pause, self.push_to_talk, self.talking = "normal", False, False
-        self.turn_id, self.stop, self.reply = 0, threading.Event(), None
+        # Counts on from the clock, so that a number is never used twice, also after a page connects again
+        self.turn_id, self.stop, self.reply = int(time.time()), threading.Event(), None
         self.playing = False  # the browser still has audio to play
         self.requests = 0  # how many times someone has started talking to it
         self.partial = None
+        self.helping, self.lines, self.splitter = False, None, None  # talking with the chat in the corner instead (helper.py)
         self.leftover = np.zeros(0, np.float32)
         self.before = deque(maxlen=20)  # audio just before speech was detected
         self.reset_listening()
@@ -533,7 +533,7 @@ class Conversation:
             self.recent.append(chance > limit)
             if sum(list(self.recent)[-(needed + 2):]) >= needed:
                 if self.busy:
-                    await self.interrupt()
+                    await self.interrupt(spoken=True)
                 self.in_speech, self.speech, self.silence = True, list(self.before), 0
                 await self.send(type="state", state="hearing")
             return
@@ -573,7 +573,7 @@ class Conversation:
         self.before.clear()
         text = await self.engines.transcribe(np.concatenate(speech)) if len(speech) >= 5 else ""
         if any(c.isalnum() for c in text):
-            await self.start_reply(text, ended)
+            await (self.start_reading if self.helping else self.start_reply)(text, ended)
         else:
             await self.send(type="partial", text="")
             await self.send(type="state", state="listening")
@@ -607,10 +607,30 @@ class Conversation:
     def still_open(self):
         return app.state.current is self  # the page is still open
 
-    async def interrupt(self):
+    async def interrupt(self, spoken=False):
         self.stop.set()
         self.playing = False
-        await self.send(type="interrupt")
+        if self.lines:
+            self.lines.put_nowait(None)
+        await self.send(type="interrupt", turn=self.turn_id, spoken=spoken)
+
+    async def start_reading(self, text, ended=None):
+        """Something for the chat in the corner. The page asks it, and sends back what to read aloud with "say"."""
+        if self.busy:
+            await self.interrupt()
+        self.requests += 1
+        previous, self.turn_id, self.stop, self.lines, self.splitter = self.reply, self.turn_id + 1, threading.Event(), asyncio.Queue(), SentenceSplitter()
+        await self.send(type="heard", text=text, turn=self.turn_id)
+        await self.send(type="state", state="thinking")
+
+        async def read(turn, stop, lines):
+            if previous:
+                await asyncio.wait([previous])
+            await self.speak(lines, turn, stop, ended or time.perf_counter())
+            if not stop.is_set():
+                await self.send(type="reply_end", turn=turn)
+
+        self.reply = asyncio.create_task(read(self.turn_id, self.stop, self.lines))
 
     async def start_reply(self, text, ended=None):
         if self.busy:
@@ -699,6 +719,19 @@ class Conversation:
         elif kind == "text" and str(message.get("text", "")).strip():
             self.reset_listening()
             await self.start_reply(str(message["text"]).strip()[:4000])
+        elif kind == "say" and self.lines and message.get("turn") == self.turn_id and not self.stop.is_set():
+            if message.get("again"):  # it starts its answer over
+                self.splitter = SentenceSplitter()
+                while not self.lines.empty():
+                    self.lines.get_nowait()
+            for sentence in self.splitter.add(str(message.get("text") or "")[:20_000]):
+                self.lines.put_nowait(sentence)
+            if message.get("end"):
+                for sentence in [*self.splitter.flush(), None]:
+                    self.lines.put_nowait(sentence)
+        elif kind == "ask" and self.helping and str(message.get("text", "")).strip():
+            self.reset_listening()
+            await self.start_reading(str(message["text"]).strip()[:4000])
         elif kind == "stop":
             await self.interrupt()
             await self.send(type="state", state="listening")
@@ -710,6 +743,12 @@ class Conversation:
             if message.get("pause") in PAUSES:
                 self.pause = message["pause"]
             self.push_to_talk = bool(message.get("push_to_talk"))
+            if bool(message.get("helping")) != self.helping:
+                self.helping = not self.helping
+                self.before.clear()
+                if self.busy:
+                    await self.interrupt()
+                await self.send(type="state", state="listening")
             self.talking = False
             self.reset_listening()
         elif kind == "talk" and self.push_to_talk:
@@ -725,6 +764,8 @@ class Conversation:
 
     async def close(self):
         self.stop.set()
+        if self.lines:
+            self.lines.put_nowait(None)
         tasks = [t for t in (self.reply, self.partial) if t]
         if tasks:
             await asyncio.wait(tasks, timeout=10)
@@ -742,6 +783,7 @@ async def lifespan(app):
     echos = [asyncio.create_task(link.run()) for link in links]
     teller = Alerts(app.state.engines.voice.rate, links, lambda: app.state.current, app.state.engines.quick)
     app.state.links, app.state.started, app.state.trying, app.state.voice_lock = links, time.time(), set(), asyncio.Lock()
+    app.state.engines.helper = helper.Helper(app.state.engines, links)
     background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines))]
     if app.state.engines.routines:
         background.append(asyncio.create_task(RoutineClock(app.state.engines, teller).run()))
@@ -757,6 +799,7 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.state.open_page = False
+app.include_router(helper.router)
 app.include_router(admin.router)
 app.middleware("http")(admin.only_our_page(lambda: ORIGINS))
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])

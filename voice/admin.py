@@ -34,7 +34,7 @@ from history import key_of
 from routines import MAX_ROUTINES, MAX_STEPS, PRIVATE, describe, phrases_of, problem, when
 
 WEB = Path(__file__).resolve().parent / "web"
-FILES = {"": "index.html", "style.css": "style.css", "talk.js": "talk.js", "app.js": "app.js", "mic.js": "mic.js", "icon.svg": "icon.svg"}
+FILES = {"": "index.html", "style.css": "style.css", "talk.js": "talk.js", "app.js": "app.js", "helper.js": "helper.js", "mic.js": "mic.js", "icon.svg": "icon.svg"}
 MOST_BYTES = 100_000
 MODEL_HEALTH = os.environ.get("MUSE_BASE_URL", "http://127.0.0.1:8080/v1").removesuffix("/v1") + "/health"
 

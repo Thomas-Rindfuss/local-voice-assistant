@@ -286,6 +286,21 @@ def the_tools():
            and "Oak School" not in said, said)
     said = google.check_email(day="today", days=2)
     report("two days", said.startswith("There are 4 emails from the 2 days up to today") and "Brickdeals, yesterday at" in said, said)
+    INBOX["f"] = ('"Late Post" <late@post.example>', "Late", 0.9, True, "text/plain", "Sent 22 hours ago.")
+    INBOX["g"] = ('"Old Post" <old@post.example>', "Old", 1.1, True, "text/plain", "Sent 26 hours ago.")
+    said = google.check_email(hours=23)
+    report("the past hours, whatever time it is now", said.startswith("There are 3 emails from the last 23 hours") and "22 hours ago" in said and "26 hours ago" not in said, said)
+    INBOX["f"] = (*INBOX["f"][:3], False, *INBOX["f"][4:])
+    said = google.check_email(hours=23, day="today", unread=True)
+    report("only the unread ones", said.startswith("There are 2 unread emails from the last 23 hours") and "22 hours ago" not in said, said)
+    fake_google.search = ""
+    report("asked as a search it is the same, without promotions", google.check_email(hours=23, search="is:unread") == said and "-category:promotions" in fake_google.search, fake_google.search)
+    report("also with no time named", "from the last three days" in google.check_email(search="is:unread") and google.check_email(unread=True) == google.check_email())
+    said = google.check_email(search="is:unread school")
+    report("unread and a search", said.startswith("There are 2 unread emails matching 'school'"), said)
+    report("no unread ones", google.check_email(hours=1, unread=True, sender="Nina").startswith("There are no unread emails from Nina from the last hour"), google.check_email(hours=1, unread=True, sender="Nina"))
+    del INBOX["f"], INBOX["g"]
+    google._listed.update(found=[])
     said = google.check_email(search="from:water")
     report("a search", said.startswith("There is 1 email matching") and "due on Friday" in said, said)
     report("nothing found says what was looked for", google.check_email(day="2020-01-01").startswith("There are no emails from Wednesday, January 1"),
@@ -729,8 +744,8 @@ def the_model():
 
     from strands.hooks import AfterToolCallEvent
 
-    calls = []
-    agent.hooks.add_callback(AfterToolCallEvent, lambda e: calls.append(e.tool_use["name"]))
+    calls, asked_for = [], {}
+    agent.hooks.add_callback(AfterToolCallEvent, lambda e: (calls.append(e.tool_use["name"]), asked_for.update(e.tool_use["input"])))
 
     def briefed(reply):
         """Says what they are about, without "email 2 of 5"."""
@@ -738,6 +753,7 @@ def the_model():
 
     def ask(text):
         calls.clear()
+        asked_for.clear()
         return str(agent(text)).strip(), list(calls)
 
     for text, tool, check in (
@@ -755,6 +771,8 @@ def the_model():
         ("What was the stick deals one about?", "", lambda r: "oundbar" in r or "Sony" in r),
         ("Do I have any emails from Nina?", "check_email", lambda r: "unch" in r and "nina" in google._contacts()),
         ("Did I get any emails today or yesterday?", "check_email", lambda r: "chool" in r and "ater" in r and briefed(r)),
+        ("Give me a summary of any unread emails for the past 24 hours", "check_email", lambda r: "chool" in r and briefed(r) and asked_for.get("hours") == 24),
+        ("Are there any unread emails that are less than 24 hours old?", "check_email", lambda r: "chool" in r and asked_for.get("hours") == 24),
         ("Is there any email from my bank this week?", "check_email", lambda r: "bank" in fake_google.search.lower()),
         ("Where's the tent I ordered?", "track_package", lambda r: "deliver" in r.lower() and "94001" not in r),
         ("Can you look up the live tracking for the kettle?", "track_package", lambda r: re.search("can['’]?t|can ?not|don['’]t|no live|isn['’]t", r) and "carrier" in r.lower()),
