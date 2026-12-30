@@ -158,7 +158,7 @@ def who_may_use_it():
            and "unsafe" not in policy["content-security-policy"], dict(policy))
     for name in ("server.py", "..%2fserver.py", "%2e%2e/%2e%2e/settings.json", "admin.py", "..%5c..%5csettings.json"):
         report(f"no other files: {name}", page.get("/" + name).status_code == 404)
-    changes = [("POST", "routines"), ("PUT", "routines/x"), ("DELETE", "routines/x"), ("POST", "routines/x/run"), ("PUT", "settings"), ("DELETE", "activity"), ("POST", "town")]
+    changes = [("POST", "routines"), ("PUT", "routines/x"), ("DELETE", "routines/x"), ("POST", "routines/x/run"), ("PUT", "settings"), ("DELETE", "activity"), ("POST", "address")]
     for method, path in changes:
         codes = [call(method, path, origin=o)[0] for o in ("https://example.com", "null", None, "http://localhost:3000")]
         report(f"another website can't {method} {path}", codes == [403] * 4, codes)
@@ -390,7 +390,7 @@ def activity():
 
 def settings():
     code, now = call("GET", "settings")
-    report("shown, with the place rounded", code == 200 and now["clock"] == 12 and now["home"] == {"latitude": 43.66, "longitude": -70.26, "city": "Portland"}, now)
+    report("shown, with the place as it is in the file", code == 200 and now["clock"] == 12 and now["home"] == {"latitude": SECRET["latitude"], "longitude": SECRET["longitude"], "city": "Portland"}, now)
     given = {"clock": 24, "thinking": {"questions": "none"}, "voices": {"match": 0.5, "forget_unknown_seconds": 90}, "activity_days": 3}
     code, now = call("PUT", "settings", given)
     file = json.loads(home_settings.FILE.read_text(encoding="utf-8"))
@@ -400,7 +400,8 @@ def settings():
     report("without losing the others in a group", now["voices"]["same_person_seconds"] == 60 and now["thinking"]["timed_routines"] == "high", now)
     call("PUT", "settings", {"home": {"latitude": 44.123456, "longitude": -69.98765, "city": "Augusta"}})
     file = json.loads(home_settings.FILE.read_text(encoding="utf-8"))
-    report("a new place is rounded in the file too", (file["latitude"], file["longitude"], file["city"]) == (44.12, -69.99, "Augusta") and server.weather.HOME == (44.12, -69.99, "Augusta"), file)
+    report("a new place is kept exactly, for distances", (file["latitude"], file["longitude"], file["city"]) == (44.12346, -69.98765, "Augusta") and server.places.EXACT == (44.12346, -69.98765), file)
+    report("but rounded for what is sent", server.weather.HOME == server.places.HOME == (44.12, -69.99, "Augusta"))
     before = home_settings.FILE.read_text()
     for odd in ({"clock": 13}, {"clock": "x"}, {"thinking": {"questions": "max"}}, {"thinking": {"questions": ["low"]}}, {"thinking": None}, {"thinking": {"other": "low"}}, {"voices": {"match": 2}}, {"voices": {"match": True}},
                 {"voices": {"match": None}}, {"voices": {"mismatch": 0.8}}, {"voices": {"x": 1}}, {"voices": []}, {"activity_days": 1.5}, {"activity_days": -1}, {"activity_days": 999}, {"activity_days": None}, {"activity_full_details": "yes"},
@@ -414,10 +415,18 @@ def settings():
     report("a file with a mistake in it isn't overwritten", code == 500 and "mine" in home_settings.FILE.read_text(), found)
     home_settings.FILE.write_text(json.dumps(SECRET))
     call("PUT", "settings", {"home": None})
-    report("the place can be taken away", home_settings.HOME is None and json.loads(home_settings.FILE.read_text())["latitude"] is None)
-    admin.weather.find_town, real = lambda name: (43.65737, -70.2589, "Portland", "x"), admin.weather.find_town
-    report("a town is found, rounded", call("POST", "town", {"name": "Portland, Maine"})[1] == {"latitude": 43.66, "longitude": -70.26, "city": "Portland"})
-    admin.weather.find_town = real
+    report("the place can be taken away", home_settings.HOME is None and server.places.EXACT is None and json.loads(home_settings.FILE.read_text())["latitude"] is None)
+    asked, before, real = [], home_settings.FILE.read_text(), admin.places.find_address
+    spot = {"label": "1, Main Street, Portland, Maine", "city": "Portland", "latitude": 43.65737, "longitude": -70.2589}
+    admin.places.find_address = lambda text: asked.append(text) or [spot]
+    report("an address is found", call("POST", "address", {"text": " 1 Main Street, Portland "})[1] == {"found": [spot]} and asked == ["1 Main Street, Portland"], asked)
+    report("and nothing is saved by looking", home_settings.FILE.read_text() == before)
+    report("nothing typed: nothing is sent", call("POST", "address", {"text": " "})[0] == 422 and len(asked) == 1)
+    admin.places.find_address = lambda text: []
+    report("not found is explained", call("POST", "address", {"text": "x"})[0] == 404)
+    admin.places.find_address = lambda text: 1 / 0
+    report("no internet is explained", call("POST", "address", {"text": "x"})[0] == 502)
+    admin.places.find_address = real
     home_settings.FILE.write_text(json.dumps(SECRET))
     call("PUT", "settings", {"clock": 12, "thinking": {"questions": "low"}, "activity_days": 7})
 

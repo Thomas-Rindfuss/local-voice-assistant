@@ -26,9 +26,9 @@ import fans
 import google_tools
 import home_settings
 import hue
+import places
 import timers
 import voices
-import weather
 import web_search
 from history import key_of
 from routines import MAX_ROUTINES, MAX_STEPS, PRIVATE, describe, phrases_of, problem, when
@@ -267,10 +267,10 @@ def settings_wrong(given: dict) -> str:
 
 
 def settings_now() -> dict:
-    home = home_settings.HOME
+    home, exact = home_settings.HOME, home_settings.EXACT
     return {
         "clock": 24 if home_settings.CLOCK_24 else 12, "thinking": home_settings.THINKING, "voices": home_settings.VOICES,
-        "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "home": home and {"latitude": home[0], "longitude": home[1], "city": home[2]},
+        "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "home": home and {"latitude": exact[0], "longitude": exact[1], "city": home[2]},
         "limits": {**{k: list(v) for k, v in home_settings.VOICE_LIMITS.items()}, "activity_days": [7, 0, home_settings.MOST_DAYS]},
     }
 
@@ -285,9 +285,9 @@ async def change_settings(request: Request):
     given = await body_of(request)
     if wrong := settings_wrong(given):
         return refuse(wrong)
-    if "home" in given:  # rounded to about a kilometre, so that the file has no exact place either
+    if "home" in given:  # to about a metre. It stays on this computer: only home_settings.HOME, which is rounded, is sent
         home = given.pop("home")
-        given |= {"latitude": round(home["latitude"], 2), "longitude": round(home["longitude"], 2), "city": home["city"].strip()} if home else {
+        given |= {"latitude": round(home["latitude"], 5), "longitude": round(home["longitude"], 5), "city": home["city"].strip()} if home else {
             "latitude": None, "longitude": None, "city": ""}
     try:
         home_settings.change(given)
@@ -298,19 +298,19 @@ async def change_settings(request: Request):
     return settings_now()
 
 
-@router.post("/api/town")
-async def town(request: Request):
-    """Where a town is. Sends only the name that was typed, to Open-Meteo."""
-    name = str((await body_of(request)).get("name") or "").strip()[:80]
-    if not name:
-        return refuse("type the name of a town.")
+@router.post("/api/address")
+async def address(request: Request):
+    """Where an address, town or postal code is. Sends what was typed to OpenStreetMap, and keeps it nowhere."""
+    text = str((await body_of(request)).get("text") or "").strip()[:200]
+    if not text:
+        return refuse("type an address, a town or a postal code.")
     try:
-        found = await asyncio.to_thread(weather.find_town, name)
-    except Exception:
-        return refuse("the town couldn't be looked up. Is the internet working?", 502)
+        found = await asyncio.to_thread(places.find_address, text)
+    except Exception:  # not logged, because the message could hold the address
+        return refuse("it couldn't be looked up. Is the internet working?", 502)
     if not found:
-        return refuse("no town with that name was found.", 404)
-    return {"latitude": round(found[0], 2), "longitude": round(found[1], 2), "city": found[2]}
+        return refuse("nothing was found. Try it without the apartment number, or only the street and the town.", 404)
+    return {"found": found}
 
 
 # ---- the voice ----

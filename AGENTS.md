@@ -21,7 +21,8 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
   control, reminders and memory for the rest of that request. A new tool is blocked there by default. Add it to `ALWAYS` only if it can do no harm.
 - **What is remembered of an email** goes through `agent/screen.py` first. If that check fails, remember nothing. It can miss things, so
   never loosen the guard because of it.
-- **Send as little as possible to outside services.** The home location is rounded in `agent/home_settings.py`; never send an address.
+- **Send as little as possible to outside services.** Requests use `home_settings.HOME`, which is rounded. `home_settings.EXACT` is only for distances on the PC: never send it or give it to the
+  model. An address is sent only when the user types it into Settings and presses Find.
 - **Whose email it is:** voice profiles and accounts per person are experimental. `google_tools.account()` decides which account a
   request may read. When in doubt it must refuse. Never call it a security lock in the docs.
 - **Lines spoken while waiting** are in `WAITING` in `voice/speech.py`. They play while the tool works. Keep them shorter than the lookup.

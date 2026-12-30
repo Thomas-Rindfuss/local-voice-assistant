@@ -10,6 +10,8 @@ What you would notice when using or setting up the assistant, newest first. The 
 - **"Why did it do that?"** The Activity page shows what it heard, whether the rules or the model answered, its thinking, the tools and the times. It is
   kept for 7 days, and private requests are left out unless you switch on full details. See
   [The activity log](README.md#the-activity-log).
+- **The nearest shop, from your address:** you can look up your address under Settings. The exact position stays on your PC. See
+  [Your home address](README.md#your-home-address).
 - **Choose its voice:** 19 voices with samples. One is downloaded only when you choose it.
 - **Routines for each person:** the Routines page can show one person's routines, and lets you choose whose Google account a routine uses.
 - **Connecting Google asks first:** it says who on your PC could see the email and calendar, and that they can show up in the local log.

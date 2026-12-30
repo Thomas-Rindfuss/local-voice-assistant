@@ -84,6 +84,17 @@ To find out what went wrong with one of these, switch on **Full details, for deb
 is on, everything is kept for everyone who talks to the assistant, including the text of emails, as plain text. Let them know, and clear the
 log on the Activity page afterwards.
 
+### Your home address
+
+Under Settings, "Find your home" takes an address, a town or a postal code, in any country. With the address, the assistant can tell which
+shop is nearest to you. With a town or postal code it measures from the middle of that area. This is what happens with it:
+
+- **Find sends what you type to OpenStreetMap**, once each time you press it. The address itself isn't saved or logged.
+- **The position that was found is saved in `settings.json`** on your PC when you press "Use this", exact to about a metre.
+- **For the weather and nearby places, only a rounded position is sent**, to about a kilometre. Your PC works out the distances itself, in a straight line.
+
+If you don't want to send your address at all, look up the latitude and longitude on a map and type them in.
+
 ### Who can open it
 
 The page has no login. It opens only on the PC that runs the assistant, and refuses changes that come from other websites. Anyone who can
@@ -169,7 +180,7 @@ may do this several times for one request.
 | Ceiling fans | Tuya-based fans | No, after connecting once |
 | Timers, reminders, time | A file on your PC | No |
 | Weather | Open-Meteo | Yes |
-| Local business lookup: what is nearby and when it is open | OpenStreetMap | Yes |
+| Local business lookup: what is nearby and when it is open. Also looks up your address, if you ask it to in Settings | OpenStreetMap | Yes |
 | Web search | Tavily | Yes |
 | Email and calendar, read-only | Google | Yes |
 | What your shipping emails say about a package | Google | Yes |
@@ -562,7 +573,7 @@ The Settings page can change most of these. The others, such as the network addr
 
 | Setting | What it is for |
 |---|---|
-| `latitude`, `longitude`, `city` | Weather and local business lookup. Rounded to about a kilometre before anything is sent |
+| `latitude`, `longitude`, `city` | Your home, for the weather and local business lookup. The exact position is used only on your PC, to work out how far away places are. It is rounded to about a kilometre before anything is sent. The easiest way to fill it in is [your address](#your-home-address) on the Settings page |
 | `clock` | `12` for "3:05 PM" or `24` for "15:05". 12 if you leave it out |
 | `hue_one_room` | If all your Hue lights are in one room, its name in the Hue app, so they act as one. Otherwise leave it empty |
 | `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
@@ -704,7 +715,7 @@ contains a few lines of it, and `voice/web/samples` has a short recording of eac
 - Weather data by [Open-Meteo.com](https://open-meteo.com/), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   Its free service is for non-commercial use only. Its town search uses [GeoNames](https://www.geonames.org/).
 - Local businesses: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under the Open Database License,
-  through the public [Overpass API](https://overpass-api.de/).
+  through the public [Overpass API](https://overpass-api.de/). Your address, if you look it up, goes through [Nominatim](https://nominatim.org/).
 
 If you show or publish this data yourself, keep these credits with it.
 

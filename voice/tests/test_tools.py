@@ -9,6 +9,7 @@ Your own timers, sign-in, email and search key are never used.
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import re
 import sys
@@ -520,7 +521,7 @@ def the_tools():
         ("Mo-Su sunrise-sunset", "listed hours: Mo-Su sunrise-sunset"), ("Mo-Fr 08:00-20:00; 14:00-17:00", "listed hours: Mo-Fr 08:00-20:00; 14:00-17:00"),
     ):
         report(f"hours {text!r}", places._open(text, now) == right, places._open(text, now))
-    asked, places.HOME = [], None
+    asked, places.HOME, places.EXACT = [], None, None
     report("no home set", "isn't set up" in places.find_places("Safeway"))
     places.HOME = (39.74, -104.99, "Denver")
 
@@ -534,6 +535,23 @@ def the_tools():
     places.find_places('x"](around:1);out;//')
     report("what's asked can't alter the query", asked[-1].count('"') == 4 and "//" not in asked[-1], asked[-1])
     report("only the rounded area is sent", all("39.74,-104.99" in q for q in asked))
+    places.EXACT = (39.79012, -104.99876)
+    said = places.find_places("Safeway").split("\n")
+    report("the nearest is worked out from the exact place", "Oak Hill West" in said[1] and "under a mile" in said[1] and "Northgate" in said[3] and "3 miles" in said[3], said)
+    report("which is neither sent nor told", "39.74,-104.99" in asked[-1] and "39.79" not in asked[-1] and "39.79" not in str(said), asked[-1])
+    places.EXACT = None
+
+    Reply = io.BytesIO  # what OpenStreetMap sends
+    sent, real_open = [], places.urlopen
+    places.urlopen = lambda request, timeout: sent.append(request) or Reply(json.dumps([
+        {"display_name": "1, Main Street, Town of Oak/Hill", "lat": "39.7901234", "lon": "-104.9987654", "address": {"town": "Town of Oak/Hill"}},
+        {"display_name": "A radio station in the same house", "lat": "39.7901", "lon": "-104.9988", "address": {}},
+        {"display_name": "Somewhere", "lat": "1", "lon": "2"}]).encode())
+    found = places.find_address("1 Main Street & x")
+    report("an address gives places to choose from", found == [{"label": "1, Main Street, Town of Oak/Hill", "city": "Oak Hill", "latitude": 39.79012, "longitude": -104.99877},
+                                                               {"label": "Somewhere", "city": "Home", "latitude": 1.0, "longitude": 2.0}], found)
+    report("asked once, and safely written", len(sent) == 1 and "q=1+Main+Street+%26+x&" in sent[0].full_url, sent[0].full_url)
+    places.urlopen = real_open
 
     # safeguard
     g = guard.OutsideTextGuard()

@@ -141,6 +141,7 @@ class Engines:
         global GUEST_S
         voices, speech.CLOCK_24 = home_settings.VOICES, home_settings.CLOCK_24
         weather.HOME = places.HOME = home_settings.HOME
+        places.EXACT = home_settings.EXACT
         who.SURE, who.OTHER = voices["match"], voices["mismatch"]
         echo.SAME_PERSON_S, GUEST_S = voices["same_person_seconds"], voices["forget_unknown_seconds"]
         for agent in (self.agent, *self.people.values(), *(guest[0] for guest in self.guests.values())):

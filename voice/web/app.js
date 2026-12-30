@@ -45,6 +45,15 @@ function confirmBox(title, text, action) {
     box.onclose = () => done(false); box.showModal();
   });
 }
+function chooseBox(title, text, options) {  // the option that was pressed, or null. The whole row can be pressed
+  return new Promise(done => {
+    const box = $("ask"), finish = one => { box.onclose = null; box.close(); done(one); };
+    box.replaceChildren(h("h2", { id: "ask-title" }, title), h("p", {}, text),
+      h("ul", { cls: "choices" }, options.map(o => h("li", {}, h("button", { type: "button", cls: "choice", onclick: () => finish(o) }, h("span", {}, o.label), h("span", { cls: "use" }, "Use this"))))),
+      h("div", {}, h("button", { type: "button", cls: "btn", onclick: () => finish(null) }, "None of these")));
+    box.onclose = () => done(null); box.showModal();
+  });
+}
 const failed = (box, e, again) => box.replaceChildren(h("div", { cls: "card blank" }, h("h2", {}, "This couldn’t be loaded"), h("p", {}, e.message), h("button", { cls: "btn", onclick: again }, "Try again")));
 
 let clock24 = false;
@@ -384,15 +393,27 @@ function drawSettings() {
   const numeric = (id, value, [, low, high], unit, pick) => h("div", { cls: "unit" }, h("input", { type: "number", id, min: low, max: high, step: 1, value, oninput: e => pick(e.target.value === "" ? null : Number(e.target.value)) }), unit);
   const seconds = (name, title, about) => { const id = newId(); return row(title, `${about} Usually ${saved.limits[name][0]}.`, numeric(id, saved.voices[name], saved.limits[name], "seconds", v => set("voices", name, v)), id); };
 
-  const home = saved.home, place = { town: newId(), lat: newId(), lon: newId() };
-  const town = h("input", { type: "text", cls: "town", id: place.town, value: home?.city ?? "", placeholder: "Portland, Maine", autocomplete: "off", maxlength: 80 });
-  const lat = h("input", { type: "number", id: place.lat, step: 0.01, min: -90, max: 90, value: home?.latitude ?? "", "aria-label": "Latitude" });
-  const lon = h("input", { type: "number", id: place.lon, step: 0.01, min: -180, max: 180, value: home?.longitude ?? "", "aria-label": "Longitude" });
+  const home = saved.home, place = { find: newId(), town: newId(), lat: newId() };
+  const town = h("input", { type: "text", cls: "town", id: place.town, value: home?.city ?? "", autocomplete: "off", maxlength: 60 });
+  const lat = h("input", { type: "number", cls: "spot", id: place.lat, step: "any", min: -90, max: 90, value: home?.latitude ?? "", "aria-label": "Latitude" });
+  const lon = h("input", { type: "number", cls: "spot", step: "any", min: -180, max: 180, value: home?.longitude ?? "", "aria-label": "Longitude" });
   const setHome = () => set("home", null, !town.value.trim() && lat.value === "" && lon.value === "" ? null : { city: town.value.trim(), latitude: lat.value === "" ? null : Number(lat.value), longitude: lon.value === "" ? null : Number(lon.value) });
   town.oninput = lat.oninput = lon.oninput = setHome;
+  const matches = h("div", { cls: "matches", role: "status" });
+  const search = h("input", { type: "text", cls: "address", id: place.find, placeholder: "Address, town or postal code", autocomplete: "off", maxlength: 200, onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); look.click(); } } });
+  const pick = async f => {  // saved at once, without the other changes on the page: they wait for Save changes
+    saved = await api("PUT", "settings", { home: { city: f.city, latitude: f.latitude, longitude: f.longitude } });
+    town.value = saved.home.city; lat.value = saved.home.latitude; lon.value = saved.home.longitude; search.value = "";
+    delete changed.home; if (!Object.keys(changed).length) bar.hidden = true;
+    matches.replaceChildren(h("p", {}, h("b", {}, "Position saved for: "), f.label)); toast("Your home is saved");
+  };
   const look = h("button", { type: "button", cls: "btn compact", onclick: async () => {
-    look.disabled = true;
-    try { const f = await api("POST", "town", { name: town.value }); town.value = f.city; lat.value = f.latitude; lon.value = f.longitude; setHome(); toast(`Found ${f.city}. Save to use it.`); } catch (e) { toast(e.message, true); }
+    look.disabled = true; matches.replaceChildren();
+    try {
+      const { found } = await api("POST", "address", { text: search.value });
+      const one = await chooseBox(found.length > 1 ? "Which one is your home?" : "Is this your home?", "Found on OpenStreetMap. If it isn’t here, try again with the town and the postal code.", found);
+      if (one) await pick(one);
+    } catch (e) { toast(e.message, true); }
     look.disabled = false;
   } }, "Find");
 
@@ -404,8 +425,9 @@ function drawSettings() {
       row("Timed routines", "Nobody is waiting, so it can take its time.", segments("Thinking for timed routines", LEVELS, saved.thinking.timed_routines, v => set("thinking", "timed_routines", v)))),
     group("Time and place", "",
       row("Clock", "How times are said and shown.", segments("Clock", [[12, "3:05 PM"], [24, "15:05"]], saved.clock, v => set("clock", null, v))),
-      row("Home town", "For the weather and nearby places. Find sends only the name you type to Open-Meteo.", h("div", { cls: "unit" }, town, look), place.town),
-      row("Position", "Latitude and longitude, rounded to about a kilometre. Your street is never needed.", h("div", { cls: "unit" }, lat, lon))),
+      row("Find your home", "With your address, it can tell which shop is nearest. Find sends what you type to OpenStreetMap, once. Only the position is saved, not the address. A town or postal code works too, less exactly.", h("div", { cls: "finder" }, h("div", { cls: "unit" }, search, look), matches), place.find),
+      row("Town", "What it calls your home town when it speaks.", h("div", { cls: "unit" }, town), place.town),
+      row("Position", "Latitude and longitude. The exact position stays on this PC, for working out distances. The weather and map services get it rounded to about a kilometre.", h("div", { cls: "unit" }, lat, lon), place.lat)),
     group("Voice profiles", "How sure it has to be about who is speaking. Only used when there are voice profiles.",
       slider("match", "Score for a match", "Higher is stricter: fewer mix-ups, but it recognises you less often."),
       slider("mismatch", "Score for someone else", "Below this, a voice in the middle of a conversation counts as another person."),

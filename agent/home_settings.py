@@ -34,6 +34,11 @@ def _home(found: dict) -> tuple[float, float, str] | None:
     return round(lat, 2), round(lon, 2), str(found.get("city") or "").strip() or "your area"
 
 
+def _exact(found: dict) -> tuple[float, float] | None:
+    """The place as it is in the file. Only for working out distances on this computer: never send it anywhere, and never give it to the model."""
+    return (float(found["latitude"]), float(found["longitude"])) if _home(found) else None
+
+
 VOICE_LIMITS = {  # the usual value, the lowest and the highest
     "match": (0.4, 0.2, 0.9),  # at least this alike: it is that person. Higher is stricter
     "mismatch": (0.25, 0.0, 0.9),  # less alike than this: someone else has taken over
@@ -89,8 +94,9 @@ def _days(found: dict) -> int:
 
 def _use(found: dict) -> None:
     """The settings that can change while it runs."""
-    global HOME, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE
+    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE
     HOME = _home(found)  # (latitude, longitude, city), or None if not filled in
+    EXACT = _exact(found)
     CLOCK_24 = str(found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
     VOICES = _voices(found)
     THINKING = _thinking(found)

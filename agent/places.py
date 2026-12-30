@@ -1,6 +1,7 @@
 """Nearby shops and other places with their opening hours, from OpenStreetMap (free, no account).
 
-Sends only what is being looked for and the home location, rounded to about a kilometre.
+Sends only what is being looked for and the home location, rounded to about a kilometre. How far away each place is, is worked out
+here from the exact location. The one exception is find_address(), for what somebody types into the Settings page to be looked up.
 """
 
 import difflib
@@ -17,8 +18,11 @@ from strands import tool
 import home_settings
 from weather import find_town
 
-HOME = home_settings.HOME  # never the exact place
+HOME = home_settings.HOME  # never the exact place, because this is what is sent
+EXACT = home_settings.EXACT  # only for distances, here
 SERVER = "https://overpass-api.de/api/interpreter"
+ADDRESSES = "https://nominatim.openstreetmap.org/search"
+AGENT = {"User-Agent": "local-voice-assistant/1.0"}
 KINDS = {
     "pharmacy": "amenity=pharmacy", "drugstore": "amenity=pharmacy", "gas station": "amenity=fuel", "gas": "amenity=fuel",
     "supermarket": "shop=supermarket", "grocery store": "shop=supermarket", "grocery": "shop=supermarket",
@@ -31,9 +35,26 @@ DAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
 
 
 def _get(query: str) -> list[dict]:
-    request = Request(SERVER, urlencode({"data": query}).encode(), {"User-Agent": "local-voice-assistant/1.0"})
+    request = Request(SERVER, urlencode({"data": query}).encode(), AGENT)
     with urlopen(request, timeout=9) as response:
         return json.load(response)["elements"]
+
+
+def find_address(text: str) -> list[dict]:
+    """Where an address, town or postal code is, best match first. Sends the text to OpenStreetMap, so use it only for what
+    somebody typed to be looked up, and once each time: its free service allows one request a second and no searching while typing."""
+    query = {"q": text, "format": "jsonv2", "addressdetails": 1, "limit": 5, "layer": "address", "accept-language": "en"}
+    with urlopen(Request(f"{ADDRESSES}?{urlencode(query)}", headers=AGENT), timeout=9) as response:
+        hits = json.load(response)
+    found = []
+    for hit in hits:
+        parts = hit.get("address") or {}
+        city = next((parts[k] for k in ("city", "town", "village", "municipality", "hamlet", "suburb", "county", "state") if parts.get(k)), hit.get("name") or "")
+        city = re.sub(r"^(City|Town|Village) of ", "", city)
+        found.append({"label": hit["display_name"][:200], "city": re.sub(r"[^\w .,'()-]", " ", city).strip()[:60] or "Home",
+                      "latitude": round(float(hit["lat"]), 5), "longitude": round(float(hit["lon"]), 5)})
+    spots = {(round(f["latitude"], 3), round(f["longitude"], 3)): f for f in reversed(found)}  # one for each spot, though a building can have many names
+    return [f for f in found if f in spots.values()]
 
 
 def _time_there(zone: str) -> datetime:
@@ -132,6 +153,7 @@ def find_places(what: str, which: str = "", city: str = "") -> str:
             return home_settings.NO_HOME
         town = find_town(city) if elsewhere else None
         center = town[:2] if town else None if elsewhere else HOME
+        start = center if town else EXACT or center  # distances are from here
         if not center:
             return f"I can't find a city called {city}."
         if kind:
@@ -154,7 +176,7 @@ def find_places(what: str, which: str = "", city: str = "") -> str:
         sort = (tags.get("amenity") or tags.get("shop") or "").replace("_", " ")
         places.setdefault((tags["name"], area, sort), (
             -_fits(which, f"{tags['name']} {area}"), not kind and _words(tags["name"]) != _words(what), sort == "pharmacy" and not kind,
-            _miles(center, spot), f"{tags['name']} ({sort or 'place'}){', ' + area if area else ''}", tags.get("opening_hours", "")))
+            _miles(start, spot), f"{tags['name']} ({sort or 'place'}){', ' + area if area else ''}", tags.get("opening_hours", "")))
     if not places:
         return f"The map shows no {what} nearby. Try web_search with the business and the city."
     ranked, now = sorted(places.values()), _time_there(town[3] if town else "")
