@@ -56,11 +56,16 @@ ABOUT = set("routine routines change delete edit remove rename create make add n
 ASKING = set("is are was were did does what when why who how should has have will".split())
 RUN = [re.compile(p) for p in (r"(?:run|start|play|do|begin|activate|launch) (?:the |my )?(?P<name>.+?)(?: routine)?",
                                r"(?:the |my )?(?P<name>.+) routine")]
-YES = re.compile(r"(?:(?:yes|yeah|yep|yup|sure|correct|right|ok|okay|please|do it|do that|go ahead|save it|save that|sounds good|"
+YES = re.compile(r"(?!jarvis$)(?:(?:yes|yeah|yep|yup|sure|correct|right|ok|okay|please|do it|do that|go ahead|save it|save that|sounds good|"
                  r"that is right|thats right|that is correct|thats correct|perfect|looks good|it is|jarvis)(?: |$))+")
-NO = re.compile(r"(?:(?:no|nope|nah|thanks|thank you|dont|do not|save it|save that|cancel|cancel that|leave it|forget it|jarvis)(?: |$))+")
+NO = re.compile(r"(?!jarvis$)(?:(?:no|nope|nah|thanks|thank you|dont|do not|save it|save that|cancel|cancel that|leave it|forget it|jarvis)(?: |$))+")
 
 log = logging.getLogger("voice.routines")
+
+
+def plain_words(text: str) -> str:
+    """As YES and NO expect it."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text.lower().replace("'", "").replace("’", ""))).strip()
 
 
 def key(text: str) -> str:
@@ -242,7 +247,7 @@ class Book:
         what, routine, file, asked = self.offers.pop(place, (None, None, None, 0))
         if not what or time.monotonic() - asked > OFFER_S:
             return None
-        plain = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text.lower().replace("'", "").replace("’", ""))).strip()
+        plain = plain_words(text)
         if YES.fullmatch(plain):
             if what == "run":
                 return "run", routine

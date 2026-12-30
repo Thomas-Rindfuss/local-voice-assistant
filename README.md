@@ -17,9 +17,10 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
   memory, email and calendar. See [Voice profiles](#voice-profiles).
 - **Routines:** a few steps that run when you say a phrase, or at a set time. See [Routines](#routines).
 - **A web page to manage it:** edit routines, change settings, pick a voice, and see why it did what it did. See [The web page](#the-web-page).
-- **A setup assistant on that page:** ask it, by typing or talking, why something happened, how something works, or to prepare a change. See [The setup assistant](#the-setup-assistant).
+- **A setup assistant, on that page and on every Echo:** ask it why something happened, how something works, or to change a setting. See [The setup assistant](#the-setup-assistant).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
+- **Looking things up properly:** it opens web pages and follows their links, and if that takes long it tells you the answer later. See [Looking things up](#looking-things-up).
 - Read-only Gmail and Google Calendar.
 - `agent/guard.py` blocks device control for the rest of a request once the model has read an email, the calendar or anything
   from the web.
@@ -69,6 +70,8 @@ Timers are announced on the Dot if it is connected, and otherwise on the page.
 
 ### The setup assistant
 
+You can use it on the web page, or by [asking an Echo](#asking-an-echo).
+
 **Ask for help**, at the bottom right of every page, opens a chat about the assistant itself. It uses the same language model on your PC, with
 other tools. Some things to ask:
 
@@ -84,6 +87,10 @@ other tools. Some things to ask:
 
 **It changes nothing by itself.** A change to a setting, the voice or a routine comes as a card with the old and the new values. Only **Apply** saves
 it, and then the page you are on shows it at once. If you change your mind, say so, and a new card takes the place of the old one.
+
+Here it makes a new routine, with made-up data. The model took 9 seconds, which is shortened here:
+
+<img alt="Someone types: Start the office fan at 8 AM on weekdays. The setup assistant says what it is doing, then shows a card with the new routine. After Apply, the routine is on the Routines page. Opened with Edit, it has 8:00 AM and Monday to Friday selected." src="docs/img/new-routine.gif" width="420">
 
 **Talk with it:** press the microphone in the chat. There is no wake word. It answers in two or three sentences, and you can talk over it. When a card
 is open, you can also say just "Apply it" or "Cancel it". That is checked by code, not by the model. While its microphone is on, you talk with the
@@ -103,6 +110,34 @@ conversation is forgotten when you close or reload the page, press New chat, or 
 It has four short guides in `voice/skills`, which it opens only when it needs one. They are plain text, so you can change them. It thinks a little
 before it answers (`EFFORT` in `voice/helper.py`): low. On 47 test questions medium was no
 more accurate and took 12 seconds instead of 8. Without thinking it took 5, but it once prepared a routine for a device that isn't there.
+
+#### Asking an Echo
+
+The same assistant answers on the Echos. Just ask, after the wake word:
+
+- "Why did you do that?" or "Why did my morning briefing take so long?"
+- "Is everything working?"
+- "How do you decide which Echo answers?"
+- "Use the 24-hour clock" or "Think a bit longer before you answer."
+
+It looks things up first, so an answer takes longer than usual. It says "Let me check that" in the meantime.
+
+**A change needs your yes.** The Echo reads out exactly what would change, such as "Clock: from the 12-hour clock to the 24-hour clock. Shall I do
+it?" That sentence and the check of your answer are done by code, not by the model. If you interrupt it, the change is dropped. Only a "yes" on the same Echo within a minute saves it.
+Anything else you say drops it.
+
+Everyone in the room can hear an Echo and talk to it, so it is stricter there than on the page:
+
+| | On an Echo | On the web page |
+|---|---|---|
+| **Ask questions** | Everybody | Everybody who can open it |
+| **Change settings** | Only a voice with a [voice profile](#voice-profiles), and a "yes" from somebody else it recognises doesn't count | Everybody who can open it |
+| **Which settings** | The clock, how long it thinks, how long it looks things up, and the voice it speaks with | All that the setup assistant can change |
+| **Requests in the log** | Only your own, and those without a name, unless they were about the log itself. Nothing private, even with full details on | What the Activity page shows |
+| **Routines** | Made and changed by [talking](#routines), also with a spoken "yes" | With a card |
+
+Without voice profiles, everybody can ask about the requests in the log that aren't private, and settings can only be changed on the page. Recognising people
+by voice can be fooled, and one short word is often too little to tell: right after you spoke, somebody else's quick "yes" can count as yours. That is why the settings that decide who is recognised, and what the log keeps, can't be changed by voice at all.
 
 ### Choosing a voice
 
@@ -139,7 +174,7 @@ The page has no login. It opens only on the PC that runs the assistant, and refu
 use your account on that PC can open it. It never shows keys, passwords or sign-ins.
 They can also try a routine that reads somebody's email, and see what it would say. Tell people that before they connect their account.
 
-The code is in `voice/web` (plain HTML, CSS and JavaScript, no other libraries), `voice/admin.py`, `voice/activity.py` and, for the setup assistant, `voice/helper.py`.
+The code is in `voice/web` (plain HTML, CSS and JavaScript, no other libraries), `voice/admin.py`, `voice/activity.py` and, for the setup assistant, `voice/helper.py` and `voice/helper_voice.py` (on the Echos).
 
 ## How it works
 
@@ -220,6 +255,7 @@ may do this several times for one request.
 | Weather | Open-Meteo | Yes |
 | Local business lookup: what is nearby and when it is open. Also looks up your address, if you ask it to in Settings | OpenStreetMap | Yes |
 | Web search | Tavily | Yes |
+| Research: opens web pages and follows links, to find what a search result doesn't say | Tavily, and the websites it opens | Yes |
 | Email and calendar, read-only | Google | Yes |
 | What your shipping emails say about a package | Google | Yes |
 
@@ -250,6 +286,8 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | File in `agent/` | Shows how to | Needs from this project |
 |---|---|---|
 | `web_search.py` | Call a web service with a key and mark the results as untrusted. The simplest one to start with | Nothing |
+| `web_pages.py` | Read a public web page safely: never an address in your home, with limits on size and time | Nothing |
+| `research.py` | Let the model find its way through several pages, one small step at a time | `web_search.py`, `web_pages.py` |
 | `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
 | `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
 | `timers.py` | Keep a list that survives a restart | `home_settings.py` |
@@ -259,12 +297,39 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | `lights.py` | Put two makes of light behind one tool | `hue.py`, `kasa.py`, `names.py` |
 | `fans.py` | Control a device and wait until it confirms | `iot.py`, `names.py`, `journal.py`, `windows_crypt.py` |
 
+### Looking things up
+
+A web search gives short pieces of text, and they are often old or incomplete. For a question such as "what is the newest firmware for my router?"
+the model can use its research tool instead (`agent/research.py`):
+
+1. It searches the web.
+2. It opens a result, reads it, and writes a short note of what it found.
+3. If the answer is on another page, it follows a link there, or searches again with other words.
+4. It stops when it has the answer. If it can't find it, it says so, and tells you what it did find.
+
+It opens at most 20 pages for one question, and goes at most 4 links deep from a search result.
+
+**When it takes long.** You wait for at most about 15 seconds. After that it says that it will keep looking, and you can talk about something else. When it
+is done, it says the answer on the Echo where you asked, or on the page if you asked there. It takes at most 5 minutes (`research_minutes`, also on the
+Settings page), and then tells you what it has so far. Anything you ask in the meantime goes first. Up to three searches can go on at once. Say
+"stop looking" to end them. A restart of the voice server ends them too.
+
+**What it can open.** Only ordinary public pages over a secure connection (https). Addresses in your home network are refused, also when a public page
+sends it there. It doesn't sign in, fill in forms, run scripts or keep cookies, so pages that need a real browser stay closed, and it
+doesn't try to get around a site that refuses it. PDFs can't be read yet.
+
+**What others see.** The search service gets the search words, and the websites see a visit from your internet address, as if you had opened the page yourself. Don't
+put private things in such a question.
+
+Web pages are written by strangers, so [the guard](#the-agent-and-its-tools) applies here too, and while it reads, the model has no tools that could switch or send
+anything. A page can still be wrong, or try to fool it, so check what matters. The [activity log](#the-activity-log) shows the pages it opened.
+
 ### Speaking first: timers and reminders
 
 Timers don't wait for you to say something. `voice/alerts.py` checks twice a second, waits for a quiet moment so it doesn't
 talk over you, then plays a chime and says what is due, on the Dot or else on the open web page.
 With several Echos, a timer rings on the one where you set it, and a reminder is said on all of them.
-A timer is said three times and a reminder twice, unless you say the wake word or press the Dot's button first.
+A timer is said three times and a reminder twice, with 3 seconds in between, unless you say the wake word or press the Dot's button first.
 
 ### Thinking before it answers
 
@@ -607,7 +672,7 @@ In PowerShell, from this folder:
 
 ### settings.json
 
-The Settings page can change most of these. The others, such as the network addresses, are only in the file.
+The Settings page can change most of these, and [an Echo](#asking-an-echo) a few. The others, such as the network addresses, are only in the file.
 
 | Setting | What it is for |
 |---|---|
@@ -620,6 +685,7 @@ The Settings page can change most of these. The others, such as the network addr
 | `speaking_voice` | The [voice it speaks with](#choosing-a-voice). Choose it on the Settings page, which also downloads it. `alba` if you leave it out |
 | `activity_days` | How many days the [activity log](#the-activity-log) is kept, from 0 to 90. 0 keeps nothing. 7 if you leave it out |
 | `activity_full_details` | `true` also logs what is private, to find out what went wrong. `false` if you leave it out |
+| `research_minutes` | How long it may go on [looking something up](#looking-things-up) in the background, from 1 to 30 minutes. 5 if you leave it out |
 | `thinking` | How long the model [thinks first](#thinking-before-it-answers): `none`, `low`, `medium` or `high`. `questions` is for when you ask something, `timed_routines` for routines at a set time |
 | `voices` | How [voice profiles](#voice-profiles) behave. See below |
 
@@ -642,7 +708,7 @@ What you save on the Settings page works at once. After changing the file by han
   device has.
 - **Tuya fans:** add them to the Smart Life app, then run `Connect Fans.cmd`. It needs a client ID and schema that Tuya
   accepts for this kind of QR sign-in. None is included.
-- **Web search:** put a [Tavily](https://tavily.com) key in `tavily-key.txt`.
+- **Web search and research:** put a [Tavily](https://tavily.com) key in `tavily-key.txt`.
 - **Gmail and Calendar:** run `Connect Google.cmd`. The first time, it shows the steps for making a free Google "app" of your
   own, which takes about 10 minutes. The places where it's easy to go wrong:
   - **No "Get started" button?** The app's details may be filled in already. Go straight to Clients.
@@ -713,7 +779,7 @@ took. It keeps your words only for requests that seem to be about devices or tim
 
 `agent/data/activity` has the [activity log](#the-activity-log): what was asked and how it was answered, for 7 days. It isn't encrypted. It
 leaves out what is private, unless you switch on full details. The [setup assistant](#the-setup-assistant) can read it, with the model on your
-PC. What you say to the setup assistant isn't saved.
+PC. What you say to the setup assistant on the page isn't saved. What you ask it on an Echo is kept like any other request there.
 
 ## Tests
 
@@ -730,11 +796,13 @@ tests/test_routines.py       routines; add "model" to test making them by talkin
 tests/test_listen.py         speech recognition and end of turn
 tests/test_echo.py talking   also: waiting, trouble, followup, alerts, two, nearest, learn, people, private, routines
 tests/test_admin.py          the web page: routines, activity, settings, voices, and who may use it
+tests/test_research.py       reading web pages, following links and the background; add "model" to try the model on made-up websites
 tests/test_helper.py         the setup assistant; add "model" to ask the model about a made-up log
+tests/test_helper_voice.py   the setup assistant on the Echos; add "model" to try it with the model
 tests/test_server.py         talking on the web page
 ```
 
-`test_tools.py model`, `test_helper.py model`, `test_echo.py` and `test_server.py` need the model server running.
+`test_tools.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `test_echo.py` and `test_server.py` need the model server running.
 
 ## About this project
 

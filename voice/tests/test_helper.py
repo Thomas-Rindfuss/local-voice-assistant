@@ -6,6 +6,7 @@
 
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -81,7 +82,7 @@ def cards():
     call("POST", f"helper/{ID}/cancel", {"card": card["id"]})
     report("Cancel changes nothing", call("POST", f"helper/{ID}/apply", {"card": card["id"]})[0] == 404 and home_settings.ACTIVITY_DAYS != 9)
 
-    for given, why in (({"match": 0.2, "mismatch": 0.5}, "mismatch above match"), ({"activity_days": 9999}, "too many days"), ({"questions_thinking": "extreme"}, "a level that isn't there"), ({"clock": 13}, "a clock of 13 hours"),
+    for given, why in (({"match": 0.2, "mismatch": 0.5}, "mismatch above match"), ({"activity_days": 9999}, "too many days"), ({"research_minutes": 45}, "too long a search"), ({"questions_thinking": "extreme"}, "a level that isn't there"), ({"clock": 13}, "a clock of 13 hours"),
                        ({"speaking_voice": "../x"}, "a voice that isn't there"), ({"clock": 12}, "what is set already")):
         got = asking("x", lambda use, given=given: use("propose_settings", **given))
         report(f"no card for {why}", not got["cards"] and "card" not in got["said"].lower(), got["said"])
@@ -113,6 +114,7 @@ def routines():
     report("a change shows only what changes", set(rows) == {"Time", "Days", "Speaks on"} and not rows["Time"][0], rows)
     file, r = book.all()[0]
     file.write_text(json.dumps({**r, "description": "Changed by hand"}))
+    os.utime(file, (time.time() + 5,) * 2)  # two writes in a row can get the same time
     report("refused if the routine was changed meanwhile", call("POST", f"helper/{ID}/apply", {"card": got["cards"][0]["id"]})[0] == 409 and not book.all()[0][1].get("time"))
     for given, why in ((dict(name="Good night", steps=["do: make me a sandwich"]), "a step no rule understands"), (dict(name="Good night", time_24h="25:00"), "a time that doesn't exist"), (dict(name="Nothing", delete=True), "deleting what isn't there"),
                        (dict(name="Good night", time_24h="10:00", speak_on="Garage"), "an Echo that isn't there")):

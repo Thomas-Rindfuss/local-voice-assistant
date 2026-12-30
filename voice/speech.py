@@ -178,12 +178,17 @@ def _say_time(text):
     return _WHOLE_HOUR.sub(words, _TIME.sub(words, text))
 
 
+# "5.1.4" sounds like "5.14". An ordinary 5.1 is fine, and 30.12.2026 is a date.
+_VERSION = re.compile(r"(?<![\w.,$])(?!\d{1,2}\.\d{1,2}\.(?:19|20)\d\d\b)[vV]?(\d+(?:\.\d+){2,})(?![\w]|\.\d)")
+
+
 def speakable(text):
     """Turn written text into something that reads aloud well."""
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links: keep the label
     text = re.sub(r"[*_`#>|]+", "", text)
     text = re.sub(r"\s*°\s*F\b", " degrees", text)
     text = text.replace("°", " degrees").replace("%", " percent")
+    text = _VERSION.sub(lambda match: match[1].replace(".", " point "), text)
     text = _say_time(text)
     text = _say_live(re.sub(r"\s+", " ", text).strip())
     return text if re.search(r"\w", text) else ""
@@ -223,6 +228,8 @@ WAITING = {
     "track_package": "Let me look for the shipping email.",
     "web_search": "Let me look that up.",
     "find_places": "Let me look that up.",
+    "research": "Let me look into that.",
+    "setup_help": "Let me check that.",
 }
 
 

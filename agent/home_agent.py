@@ -30,10 +30,12 @@ import timers
 import weather
 from guard import OutsideTextGuard
 from screen import screener
+import research
 from web_search import web_search
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"  # long-term memories and saved conversations
+MODEL = "muse-glimmer-1.5"
 
 SYSTEM_PROMPT = """You are a home assistant. Keep replies to one or two sentences, except when you go through emails.
 Only say something was done if a tool confirmed it in this reply.
@@ -80,16 +82,19 @@ def thinking(effort):
     return {"max_tokens": 8000, "extra_body": {"chat_template_kwargs": {"reasoning_effort": effort}}}
 
 
-def build_agent(session: str | None, *, extra_prompt="", callback_handler=print_reply, params=None, extra_tools=(), memory: str | None = "home") -> Agent:
+def model_at() -> dict:
+    """Where the model is, and the key for it."""
+    return {"base_url": os.environ.get("MUSE_BASE_URL", "http://127.0.0.1:8080/v1"), "api_key": load_api_key()}
+
+
+def build_agent(session: str | None, *, extra_prompt="", callback_handler=print_reply, params=None, extra_tools=(), memory: str | None = "home", looking=()) -> Agent:
     """session is the name of the saved conversation to go on with, or None for one that isn't saved.
-    memory is the name of the store for lasting facts, or None for none."""
+    memory is the name of the store for lasting facts, or None for none.
+    looking: the research tools, if there is a way to give the answer later. Otherwise there is one that takes as long as it needs."""
     storage = LocalFileStorage(str(DATA))
     model = OpenAIModel(
-        client_args={
-            "base_url": os.environ.get("MUSE_BASE_URL", "http://127.0.0.1:8080/v1"),
-            "api_key": load_api_key(),
-        },
-        model_id="muse-glimmer-1.5",
+        client_args=model_at(),
+        model_id=MODEL,
         params={"max_tokens": 4000, **(params or {})},
     )
     return Agent(
@@ -97,8 +102,9 @@ def build_agent(session: str | None, *, extra_prompt="", callback_handler=print_
         agent_id="home-agent",
         system_prompt=SYSTEM_PROMPT + extra_prompt,
         callback_handler=callback_handler,
-        tools=[get_time, weather.get_weather, *timers.TOOLS, *lights.TOOLS, *fans.TOOLS, *google_tools.TOOLS, places.find_places, web_search, *extra_tools],
-        hooks=[OutsideTextGuard(screener(model.client_args, "muse-glimmer-1.5") if session else None)],
+        tools=[get_time, weather.get_weather, *timers.TOOLS, *lights.TOOLS, *fans.TOOLS, *google_tools.TOOLS, places.find_places, web_search,
+               *(looking or [research.plain_tool(research.asker(model.client_args, MODEL))]), *extra_tools],
+        hooks=[OutsideTextGuard(screener(model.client_args, MODEL) if session else None)],
         memory_manager=MemoryManager(
             stores=[FileMemoryStore(name=memory, storage=storage)],
             add_tool_config=True,  # lets the model save memories

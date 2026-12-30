@@ -8,6 +8,13 @@ What you would notice when using or setting up the assistant, newest first. The 
 - **A setup assistant on the web page:** "Ask for help" at the bottom right opens a chat that explains what the assistant did, answers questions
   about setting it up, and prepares changes to settings, the voice and routines. You can type or talk. It saves nothing until you press Apply. See
   [The setup assistant](README.md#the-setup-assistant).
+- **The setup assistant on every Echo:** ask "Why did you do that?" or "Is everything working?", or say "Use the 24-hour clock". It reads out the exact change
+  and saves it only after your "yes". Changing settings needs a voice profile. See [Asking an Echo](README.md#asking-an-echo).
+- **Looking things up properly:** besides a web search, it can now open web pages and follow their links to find an answer. If that takes longer than
+  about 15 seconds, it goes on in the background and tells you later, after 5 minutes at most. You can change that under Settings. See
+  [Looking things up](README.md#looking-things-up).
+- **Reminders and timers repeat sooner:** the next time comes after 3 seconds. For a reminder it was about 16, for a timer about 5.
+- **Version numbers are spoken clearly:** "5.1.4" is now said as "5 point 1 point 4".
 - **Email by the hour:** "unread emails from the past 24 hours" now means exactly that, at any time of day, and leaves out promotions.
 
 ## 29 December 2026

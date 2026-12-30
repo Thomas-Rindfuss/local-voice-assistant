@@ -20,7 +20,7 @@ import google_tools
 from strands.hooks import AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, HookProvider
 
 PRIVATE = {"check_email", "read_email", "track_package", "get_calendar", "search_history"}  # past replies can repeat outside text
-PUBLIC = {"web_search", "find_places"}
+PUBLIC = {"web_search", "find_places", "research", "setup_help"}  # setup_help: the log can hold words from emails and websites
 ALWAYS = PRIVATE | {"get_time", "get_weather", "set_timer", "list_timers"}
 REMOVED = "(Removed after that request. If the user asks about any of it, use the tool again to look it up. Don't say you don't have it.)"
 KEPT = "(The text was removed after that request. "

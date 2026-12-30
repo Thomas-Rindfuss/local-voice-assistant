@@ -28,6 +28,10 @@ EXPECTED = {
     "The ratio is 3:1.": "The ratio is 3:1.",
     "It closes at 10 PM.": "It closes at ten PM.",
     "I am 5 minutes away.": "I am 5 minutes away.",
+    "It is 5.1.4.": "It is 5 point 1 point 4.",
+    "On 30.12.2026.": "On 30.12.2026.",
+    "Version v4.10.3, then 3.15.": "Version 4 point 10 point 3, then 3.15.",
+    "It weighs 5.1 pounds.": "It weighs 5.1 pounds.",
 }
 EXPECTED_24 = {
     "It's 3:05 PM.": "It's fifteen oh five.",

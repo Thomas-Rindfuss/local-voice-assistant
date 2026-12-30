@@ -49,9 +49,12 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
 | `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |
 | `voice/admin.py`, `voice/web/` | The web page: Talk, Routines, Activity, Settings, Status, and who may use them |
-| `voice/helper.py`, `voice/skills/`, `voice/web/helper.js` | The setup assistant in the corner of the page. Its tools only read, or make a card. Only `Helper.apply()`, called by the Apply button, saves. Keep it that way: the log holds text from strangers |
+| `voice/helper.py`, `voice/skills/`, `voice/web/helper.js` | The setup assistant in the corner of the page. Its tools only read, or make a card. Only `Helper.apply()`, called by the Apply button, or a spoken "yes" in `helper_voice.py` saves. Keep it that way: the log holds text from strangers |
 | `voice/activity.py` | The activity log: how each answer came about, and what is left out |
 | `voice/voices.py` | The voices to choose from, with their checksums. `voice/web/samples` has a recording of each. Only add voices that may be used commercially |
+| `agent/web_pages.py`, `agent/research.py` | Reading public web pages safely, and finding an answer across several of them. Every address goes through `public()` and `clean()`: never open one another way |
+| `voice/helper_voice.py` | The setup assistant on the Echos. Code reads out a change and takes the "yes", never the model. Only a known voice can change settings, and none that protect something (`CHANGES`). `Hearing.entry()` leaves out what mustn't be said aloud |
+| `voice/looking.py` | Research that takes longer than the person waits: it goes on in the background, gives way, and says the answer later |
 | `voice/speech.py` | Hearing, end of turn, the voice, pronunciation fixes |
 | `voice/who.py` | Voice profiles: whose voice it is, and learning one. Without a profile nothing may change |
 | `agent/history.py` | What each person with a profile said and was told, and the tool to search it |
@@ -91,6 +94,8 @@ Run the tests from `voice`:
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
 | `tests/test_admin.py` | No. With `--show` it serves the pages with made-up data on port 8092 |
+| `tests/test_research.py` | No. With `model` it finds its way on made-up websites, and needs it |
+| `tests/test_helper_voice.py` | No. With `model` it asks the voice assistant, and needs it |
 | `tests/test_helper.py` | No. With `model` it asks the model about a made-up log, and needs it |
 | `tests/test_live.py`, `tests/test_times.py`, `tests/test_who.py`, `tests/test_routines.py` | No |
 | `tests/test_tts.py`, then `tests/test_listen.py` | No. The first makes the clips that the others use |

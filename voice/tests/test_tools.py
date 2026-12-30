@@ -735,6 +735,13 @@ def the_model():
     web.KEY_FILE.write_text("made-up-key")
     web._post = lambda body, key: {"answer": "The Denver Nuggets beat the Miami Heat 110 to 99 last night.", "results": [
         {"title": "Nuggets beat Heat", "content": "The Denver Nuggets beat the Miami Heat 110 to 99 last night."}]}
+    import web_pages
+    import research
+    site = {"https://www.northwind.example/": "<p>" + "We make routers. " * 30 + "</p><a href='/700'>Northwind 700 support</a>",
+            "https://www.northwind.example/700": "<h1>Northwind 700</h1><p>Newest firmware: 5.1.4, stable, December 2, 2026.</p><p>To reset it, hold the button at the back for 10 seconds.</p>" + "<p>Keep it dry.</p>" * 20}
+    web_pages.fetch = lambda url: (url, "text/html", site.get(url, "<p>Nothing here.</p>").encode())
+    scores, web.find = web.find, lambda query, *more, **_: {"answer": "", "results": [{"url": "https://www.northwind.example/", "title": "Northwind routers", "content": "Support for every Northwind router."}]} \
+        if "northwind" in query.lower() else scores(query, *more)
     google._get = fake_google
     places._get = lambda query: [{"lat": 39.78, "lon": -105.0, "tags": {"name": "Safeway", "shop": "supermarket", "branch": b, "opening_hours": "Mo-Su 07:00-22:00"}} for b in ("Riverside Plaza", "Town Center at Oak Hill West")]
     INBOX["p"] = ("Tent Shop <hi@tent.example>", "Your tent has shipped", 5, False, "text/plain", "Track your package. It is out for delivery today. USPS tracking number 9400110200881234567896")
@@ -780,6 +787,8 @@ def the_model():
         ("When did Safeway close?", "find_places", lambda r: "10" in r or "ten" in r.lower()),
         ("I mean the one Venizia or the Old Town West one", "", lambda r: "10" in r or "ten" in r.lower()),
         ("Who won the Nuggets game last night?", "web_search", lambda r: "Nuggets" in r),
+        ("What's the newest firmware version for the Northwind 700 router?", "research", lambda r: "5.1.4" in r and "5.2" not in r),
+        ("Look up how to reset the Northwind 700", "research", lambda r: "ten" in r.lower() or "10" in r),
         ("What time is it?", "get_time", lambda r: True),
     ):
         reply, used = ask(text)

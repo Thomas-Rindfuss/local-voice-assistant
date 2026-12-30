@@ -15,9 +15,9 @@ import timers
 
 ROUNDS = {"timer": 3, "reminder": 2}
 MAX_TRIES = 3  # when the Echo never confirms it was played: it may well have been heard, so don't go on for ever
-GAP_S = {"timer": 4, "reminder": 15}
 TELL_S = 300  # how long a timed routine waits for a chance to speak
 QUIET_S = 1.5  # wait for a moment's quiet, so it never talks over a conversation
+GAP_S = 3  # between two times, with that moment in it
 
 log = logging.getLogger("voice.alerts")
 
@@ -73,7 +73,7 @@ class Alerts:
             if heard:
                 return
             before = self.requests(first)
-            await asyncio.sleep(GAP_S[kind])
+            await asyncio.sleep(GAP_S - QUIET_S)
             if self.requests(first) != before or not await self.quiet(first):
                 return
             heard = await self.say(first, text, kind)
@@ -81,8 +81,8 @@ class Alerts:
                 return
 
     async def tell(self, routine, text):
-        """Say what a timed routine has to say, once it is quiet. None if there was no chance to."""
-        item, end, tries = {"kind": "routine", "speak_on": routine.get("speak_on")}, time.monotonic() + TELL_S, 0
+        """Say what a timed routine has to say, or what was looked up, once it is quiet. None if there was no chance to."""
+        item, end, tries = {"kind": "routine", "speak_on": routine.get("speak_on"), "page": routine.get("page")}, time.monotonic() + TELL_S, 0
         while time.monotonic() < end and tries < MAX_TRIES:
             if self.targets(item) and await self.quiet(item):
                 if (heard := await self.say(item, text, "routine")) is not None:
@@ -97,6 +97,8 @@ class Alerts:
 
     def targets(self, item):
         """Where to say it: the Echos that are connected, or else the page if it is open."""
+        if item.get("page"):  # it was asked there
+            return [p for p in (self.page(),) if p]
         found = [e for e in self.echos if e.writer]
         where = item.get("speak_on")
         if where and where != "all" and self.echos:  # only there, and not in another room if that one is away

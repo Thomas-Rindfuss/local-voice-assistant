@@ -28,6 +28,7 @@ from strands.models.openai import OpenAIModel
 from strands.vended_plugins.skills import AgentSkills
 
 import admin
+import helper_voice
 import home_agent
 import home_settings
 import timers
@@ -63,7 +64,7 @@ DOING = {"look_at_log": "Reading the log", "open_log_entry": "Reading the log", 
 # What the Settings page calls them, so that the page can point at the one that changed
 TITLES = {"clock": "Clock", "questions_thinking": "Questions", "timed_routines_thinking": "Timed routines", "match": "Score for a match", "mismatch": "Score for someone else",
           "same_person_seconds": "Keep trusting the same voice", "forget_unknown_seconds": "Forget an unknown voice", "activity_days": "Keep it for",
-          "activity_full_details": "Full details, for debugging", "speaking_voice": "Speaking voice"}
+          "activity_full_details": "Full details, for debugging", "research_minutes": "Look things up for at most", "speaking_voice": "Speaking voice"}
 # On a card there is no heading above it to say what it is about
 NAMES = {**TITLES, "questions_thinking": "Thinking for questions", "timed_routines_thinking": "Thinking for timed routines", "activity_days": "Keep the activity log for",
          "activity_full_details": "Full details in the activity log", "match": "Voice profiles: score for a match", "mismatch": "Voice profiles: score for someone else"}
@@ -73,7 +74,8 @@ MEANS = {
     "timed_routines_thinking": "the same for routines at a set time, when nobody waits", "match": "from this voice score on, it is sure who is speaking. Higher is stricter: fewer mix-ups, but it recognises people less often",
     "mismatch": "below this score, a voice in the middle of a conversation counts as somebody else. Between the two scores it isn't sure", "same_person_seconds": "after a clearly recognised sentence, short ones count as the same person for this long",
     "forget_unknown_seconds": "how long after its last answer the conversation of a voice it doesn't know is forgotten", "activity_days": "how long the activity log is kept. 0 keeps nothing and deletes what is there",
-    "activity_full_details": "also keeps the words and results of requests about email, the calendar and earlier conversations, for everybody", "speaking_voice": "the voice it speaks with, on every Echo and on the page"}
+    "activity_full_details": "also keeps the words and results of requests about email, the calendar and earlier conversations, for everybody", "research_minutes": "how long it may go on looking something up on the web in the background, before it tells what it has",
+    "speaking_voice": "the voice it speaks with, on every Echo and on the page"}
 
 log = logging.getLogger("voice.helper")
 router = APIRouter()
@@ -88,7 +90,7 @@ def cut(text, most=LONGEST) -> str:
 
 def settings_flat(engines) -> dict:
     return {"clock": 24 if home_settings.CLOCK_24 else 12, "questions_thinking": home_settings.THINKING["questions"], "timed_routines_thinking": home_settings.THINKING["timed_routines"],
-            **home_settings.VOICES, "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "speaking_voice": engines.voice.name}
+            **home_settings.VOICES, "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "research_minutes": home_settings.RESEARCH_MINUTES, "speaking_voice": engines.voice.name}
 
 
 def in_groups(flat: dict) -> dict:
@@ -111,6 +113,8 @@ def in_words(name, value) -> str:
         return voices.title(value)
     if isinstance(value, bool):
         return "on" if value else "off"
+    if name == "research_minutes":
+        return f"{value} minute{'' if value == 1 else 's'}"
     return f"{value} {'days' if name == 'activity_days' else 'seconds'}" if name == "activity_days" or name.endswith("_seconds") else str(value)
 
 
@@ -118,13 +122,15 @@ def in_words(name, value) -> str:
 
 def headline(e: dict) -> str:
     """One request in a few lines."""
-    heard = "words not kept, from an unknown voice" if e.get("unknown") else "words not kept, because it read email, the calendar or earlier conversations" if e.get("private") else f'"{cut(e.get("heard") or "", 200)}"'
+    heard = e["hidden"] if e.get("hidden") else "words not kept, from an unknown voice" if e.get("unknown") else "words not kept, because it read email, the calendar or earlier conversations" if e.get("private") else f'"{cut(e.get("heard") or "", 200)}"'
     lines = [f"[id {e['id']}] {datetime.fromisoformat(e['at']):%A %B %d}, {timers.clock(datetime.fromisoformat(e['at']))}, {e['place'] or 'the web page'}, {e['person'] or 'no known person'}: {heard}",
-             f"  answered by {({'rule': 'a rule in the code', 'model': 'the language model', 'routine': 'a routine', 'timed': 'a routine at its set time', 'tried': 'a routine tried on the page'}).get(e['by'], e['by'])}"
+             f"  answered by {({'rule': 'a rule in the code', 'model': 'the language model', 'routine': 'a routine', 'timed': 'a routine at its set time', 'tried': 'a routine tried on the page', 'later': 'the language model, which looked something up in the background'}).get(e['by'], e['by'])}"
              + (f" ({e['routine']})" if e["routine"] else "") + f", {e['seconds']} seconds in all, tools: {', '.join(e['tools']) or 'none'}"
              + (", interrupted" if e["stopped"] else "") + (f", PROBLEM: {e['trouble']}" if e["trouble"] else "")]
     if e.get("voice"):
         lines.append(f"  voice: {e['voice']}")
+    if e.get("hidden"):
+        return "\n".join(lines)
     lines.append("  its answer isn't kept, because it can repeat something private" if e.get("held_back") or e.get("private") else f'  said: "{cut(e["said"], 250)}"' if e.get("said") else "  said nothing")
     return "\n".join(lines)
 
@@ -210,7 +216,8 @@ class Helper:
 
     # ---- its tools ----
 
-    def tools(self, chat: Chat) -> list:
+    def tools(self, chat: Chat, hearing=None) -> list:
+        """hearing: for a question on an Echo, who asked it. See helper_voice.py."""
         engines, book = self.engines, self.engines.routines
 
         mine = chat.maker = object()
@@ -234,11 +241,17 @@ class Helper:
             Args:
                 words: Only those with these words in the request, answer, person, routine or tools. Leave empty for the latest
                 most: How many, up to 15
-                answered_by: Only "rule", "model", "routine", "timed" or "tried"
+                answered_by: Only "rule", "model", "routine", "timed", "tried", or "later" for what was looked up in the background
                 older_than: The id of an entry, to go further back
             """
             before = older_than if re.fullmatch(r"\d+(\.\d+)?", older_than) else ""
-            found, more = engines.activity.read(before, words[:200], answered_by if answered_by in ("rule", "model", "routine", "timed", "tried") else "", None, max(1, min(int(most), 15)))
+            most, sift = max(1, min(int(most), 15)), hearing and words
+            found, more = engines.activity.read(before, words[:200], answered_by if answered_by in ("rule", "model", "routine", "timed", "tried", "later") else "", None, 5000 if sift else most)
+            if hearing:
+                found = [hearing.entry(e) for e in found]
+                if words:  # finding one would tell what is in it
+                    found = [e for e in found if not e.get("hidden")]
+                    found, more = found[:most], len(found) > most
             if not found:
                 return "Nothing in the log fits that." + (" The log is switched off: it is kept for 0 days." if not engines.activity.days else "")
             return cut("\n".join(map(headline, found)) + ("\n(There are older ones.)" if more else ""))
@@ -254,7 +267,7 @@ class Helper:
             if not re.fullmatch(r"\d+(\.\d+)?", wanted):
                 return "That isn't an id. Use look_at_log first."
             found, _ = engines.activity.read(str(float(wanted) + 0.001), most=5)
-            return cut(next((in_full(e) for e in found if float(e["id"]) == float(wanted)), "There is no entry with that id. Use look_at_log first."), 9000)
+            return cut(next((in_full(hearing.entry(e) if hearing else e) for e in found if float(e["id"]) == float(wanted)), "There is no entry with that id. Use look_at_log first."), 9000)
 
         @tool
         def see_settings() -> str:
@@ -262,7 +275,7 @@ class Helper:
             now, limits = settings_flat(engines), home_settings.VOICE_LIMITS
             can = {"clock": "12 or 24", "questions_thinking": ", ".join(home_settings.LEVELS), "timed_routines_thinking": ", ".join(home_settings.LEVELS),
                    **{k: f"{low} to {high}, usually {usual}" for k, (usual, low, high) in limits.items()}, "activity_days": f"0 to {home_settings.MOST_DAYS}, usually 7",
-                   "activity_full_details": "true or false, usually false", "speaking_voice": ", ".join(f"{v} ({k.about})" for v, k in voices.VOICES.items())}
+                   "activity_full_details": "true or false, usually false", "research_minutes": "{1} to {2}, usually {0}".format(*home_settings.RESEARCH_LIMITS), "speaking_voice": ", ".join(f"{v} ({k.about})" for v, k in voices.VOICES.items())}
             town = home_settings.HOME[2] if home_settings.HOME else "not set"
             return "\n".join(f'{name} ("{TITLES[name]}" on the page), {MEANS[name]}. Now: {json.dumps(value)}. It can be {can[name]}.' for name, value in now.items()) + \
                 f"\nHome: {town}. You can't change that one: the user does it under Settings, Find your home."
@@ -270,7 +283,7 @@ class Helper:
         @tool
         def propose_settings(clock: int | None = None, questions_thinking: str | None = None, timed_routines_thinking: str | None = None, match: float | None = None,
                              mismatch: float | None = None, same_person_seconds: int | None = None, forget_unknown_seconds: int | None = None, activity_days: int | None = None,
-                             activity_full_details: bool | None = None, speaking_voice: str | None = None) -> str:
+                             activity_full_details: bool | None = None, research_minutes: int | None = None, speaking_voice: str | None = None) -> str:
             """Show the user a card that changes settings. Fill in only what should change. It saves nothing: only the user can, with Apply.
 
             Args:
@@ -283,12 +296,17 @@ class Helper:
                 forget_unknown_seconds: When the conversation of an unknown voice is forgotten
                 activity_days: How many days the activity log is kept
                 activity_full_details: Also keep private things in the log, such as the text of emails
+                research_minutes: How many minutes it may look something up on the web in the background
                 speaking_voice: The name of the voice it speaks with
             """
             given = {k: v for k, v in dict(clock=clock, questions_thinking=questions_thinking, timed_routines_thinking=timed_routines_thinking, match=match, mismatch=mismatch,
                      same_person_seconds=same_person_seconds, forget_unknown_seconds=forget_unknown_seconds, activity_days=activity_days,
-                     activity_full_details=activity_full_details, speaking_voice=speaking_voice).items() if v is not None}
+                     activity_full_details=activity_full_details, research_minutes=research_minutes, speaking_voice=speaking_voice).items() if v is not None}
             now, note = settings_flat(engines), ""
+            if hearing and not hearing.may_change:
+                return helper_voice.NOT_KNOWN
+            if hearing and set(given) - helper_voice.CHANGES:
+                return helper_voice.PAGE_ONLY
             if "speaking_voice" in given:
                 given["speaking_voice"] = str(given["speaking_voice"]).strip().lower()
                 if given["speaking_voice"] not in voices.VOICES:
@@ -311,7 +329,8 @@ class Helper:
         def see_routines() -> str:
             """All routines with their steps, phrases, times and when they last ran, and the names of the devices, Echos and people that a routine can use."""
             everything = book.all()
-            lines = [f"{r['name']}: {json.dumps(r, ensure_ascii=False)} {book.last(r)}" for _, r in everything] or ["There are no routines yet."]
+            theirs = [(f, r) for f, r in everything if not hearing or hearing.theirs(r.get("person"))]
+            lines = [f"{r['name']}: {json.dumps(r, ensure_ascii=False)} {book.last(r)}" for _, r in theirs] or ["There are no routines yet." if not everything else "Only somebody else's."]
             lines += [f"The file {name} is left out, because {wrong}." for name, wrong in book.broken.items()]
             return cut("\n".join([*lines, "Devices and groups: " + (", ".join(sorted({d.where for d in engines.quick.names.devices})) or "none"),
                                   "Echos: " + (", ".join(link.name for link in self.links) or "none"), "People with a Google account connected: " + (", ".join(admin.google_tools.people()) or "none")]))
@@ -390,13 +409,13 @@ class Helper:
                                "web search": admin._has(admin.web_search.KEY_FILE), "hue": admin.hue.paired(), "devices": sorted({d.where for d in engines.quick.names.devices}) if engines.quick else [],
                                "timers and reminders": len(waiting), "now": f"{datetime.now():%A %B %d}, {timers.clock(datetime.now())}"}, ensure_ascii=False)
 
-        return [look_at_log, open_log_entry, see_settings, propose_settings, *([see_routines, propose_routine] if book else []), read_docs, see_status]
+        return [look_at_log, open_log_entry, see_settings, propose_settings, *([see_routines, *(() if hearing else (propose_routine,))] if book else []), read_docs, see_status]
 
-    def build(self, chat: Chat):
+    def build(self, chat: Chat, hearing=None):
         return Agent(
-            model=OpenAIModel(client_args={"base_url": os.environ.get("MUSE_BASE_URL", "http://127.0.0.1:8080/v1"), "api_key": home_agent.load_api_key()},
-                              model_id="muse-glimmer-1.5", params=home_agent.thinking(EFFORT)),
-            system_prompt=PROMPT, callback_handler=None, tools=self.tools(chat), plugins=[AgentSkills(SKILLS)])
+            model=OpenAIModel(client_args=home_agent.model_at(),
+                              model_id=home_agent.MODEL, params=home_agent.thinking(EFFORT)),
+            system_prompt=PROMPT + (helper_voice.PROMPT if hearing else ""), callback_handler=None, tools=self.tools(chat, hearing), plugins=[AgentSkills(SKILLS)])
 
     # ---- answering ----
 
@@ -459,6 +478,8 @@ class Helper:
                         while self.engines.agent_lock.locked():
                             await asyncio.sleep(0.1)
                     news, first, turn.aside = list(chat.news), self.count, False
+                    if self.engines.looking:
+                        self.engines.looking.step_aside()
                     turn.attempt = asyncio.create_task(self.attempt(chat, agent, "\n".join([*news, about, text]), tell))
                     done, _ = await asyncio.wait([turn.attempt], timeout=TURN_S)
                     if not done:

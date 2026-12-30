@@ -358,11 +358,18 @@ class EchoLink:
             if not plain or plain in NEVER_MIND or (following and plain in CONVERSATION_OVER and not (routines and routines.match(text))):
                 if routines:
                     routines.forget(self.name)
+                if self.engines.by_voice:
+                    self.engines.by_voice.forget(self.name)
                 await self.send("error", {"text": "Nothing to do", "code": "stt-no-text-recognized"})
                 return
             await self.send("transcript", {"text": text[:MAX_TEXT]})
             began = time.monotonic()
-            answered = await self.reply_to(text, stop, ended, following)
+            answered = False
+            try:
+                answered = await self.reply_to(text, stop, ended, following)
+            finally:
+                if self.engines.by_voice and (not answered or stop.is_set()):
+                    self.engines.by_voice.forget(self.name)  # it may not have been heard to the end
             if sure:
                 self.trusted_until = time.monotonic() + SAME_PERSON_S
             else:

@@ -116,6 +116,8 @@ class Entry:
             "by": self.by, "place": self.place, "person": self.person, "voice": self.voice, "routine": self.routine,
             "stopped": self.stopped, "private": private, "unknown": unknown, "full": self.full, "tools": sorted(self.names),
         }
+        if self.full:  # what would have been left out. helper_voice.py doesn't tell it aloud
+            kept["sensitive"] = bool(self.names & PRIVATE) or self.unknown or self.private_before and self.by != "rule"
         if private:
             steps = [{k: v for k, v in s.items() if k in ("kind", "name", "seconds", "together")} for s in self.steps if s["kind"] != "note"]
             return {**kept, "trouble": bool(self.trouble) and "Something went wrong.", "steps": steps}

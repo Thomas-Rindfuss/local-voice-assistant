@@ -282,7 +282,7 @@ async function newActivity() {  // only when nothing is open, so that it doesn't
   const mine = asked;
   try { const found = await api("GET", "activity?" + query("")); if (mine === asked && (found.entries[0]?.id ?? "") !== newest) showActivity(); } catch {}
 }
-const BY = { rule: "Rule", model: "Model", routine: "Routine", timed: "Routine at its time", tried: "Routine, tried here" };
+const BY = { rule: "Rule", model: "Model", routine: "Routine", timed: "Routine at its time", tried: "Routine, tried here", later: "Looked up in the background" };
 const nameOf = tool => tool.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
 function entryRow(e, at) {
   const heard = e.private ? h("span", { cls: "heard private" }, icon("lock"), e.routine || "Private request") : h("span", { cls: "heard" }, e.unknown ? e.routine || "Request from an unknown voice" : e.heard || e.routine || "(nothing)");
@@ -298,7 +298,8 @@ function whyText(e) {
   return { rule: "A rule in the code understood this, so the language model wasn’t used.",
     model: "No rule or routine fitted, so the language model decided what to do.",
     routine: e.routine ? `The words fitted ${routine}, so its steps were run.` : "This was about a routine.",
-    timed: `It was time for ${routine}. Nobody asked for it.`, tried: `Someone pressed “Try it” for ${routine} on this page.` }[e.by] || "";
+    timed: `It was time for ${routine}. Nobody asked for it.`, tried: `Someone pressed “Try it” for ${routine} on this page.`,
+    later: "This took too long to wait for, so it went on by itself and said the answer later." }[e.by] || "";
 }
 function entryDetails(e) {
   const parts = [h("p", { cls: "why" }, whyText(e))];
@@ -417,12 +418,14 @@ function drawSettings() {
     look.disabled = false;
   } }, "Find");
 
-  const save = h("button", { type: "submit", cls: "btn primary" }, "Save changes"), days = newId();
+  const save = h("button", { type: "submit", cls: "btn primary" }, "Save changes"), days = newId(), minutes = newId();
   bar.append(message, h("button", { type: "button", cls: "btn quiet", onclick: drawSettings }, "Undo"), save);
   $("settings").replaceChildren(
     group("Thinking", "How long the model thinks before it answers. More can help with harder questions, but you wait longer. Rules, such as “lights off”, never wait for it.",
       row("Questions", "When someone is waiting for an answer. Low adds about a second.", segments("Thinking for questions", LEVELS, saved.thinking.questions, v => set("thinking", "questions", v))),
       row("Timed routines", "Nobody is waiting, so it can take its time.", segments("Thinking for timed routines", LEVELS, saved.thinking.timed_routines, v => set("thinking", "timed_routines", v)))),
+    group("Looking things up", "For some questions it opens web pages and follows their links. If that takes longer than about 15 seconds, it goes on in the background and tells you the answer later.",
+      row("Look things up for at most", "After this time it tells you what it has found so far.", numeric(minutes, saved.research_minutes, saved.limits.research_minutes, "minutes", v => set("research_minutes", null, v)), minutes)),
     group("Time and place", "",
       row("Clock", "How times are said and shown.", segments("Clock", [[12, "3:05 PM"], [24, "15:05"]], saved.clock, v => set("clock", null, v))),
       row("Find your home", "With your address, it can tell which shop is nearest. Find sends what you type to OpenStreetMap, once. Only the position is saved, not the address. A town or postal code works too, less exactly.", h("div", { cls: "finder" }, h("div", { cls: "unit" }, search, look), matches), place.find),

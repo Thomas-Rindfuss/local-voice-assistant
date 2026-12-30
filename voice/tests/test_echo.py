@@ -9,6 +9,7 @@
     python tests/test_echo.py people       each known voice has its own conversation, others are soon forgotten
     python tests/test_echo.py private      email only for the voice it belongs to
     python tests/test_echo.py routines     a phrase starts a routine, and a timed one speaks on its own Echo
+    python tests/test_echo.py research     looking something up that takes long, with another question in between
     python tests/test_echo.py followup     listening again after a reply, without the wake word
 
 Needs Muse Glimmer running and the clips in tests/phrases. Doesn't use the web server, and
@@ -558,14 +559,19 @@ async def followup():
 
     # The wake word during the reply starts a request of its own, not a follow-up.
     mark, count = len(dot.log), dot.follow_ups
+    from helper_voice import ByVoice
+    engines.by_voice = ByVoice(engines)
     dot.wake(clip(3))
     await dot.until("SPEAKING", 30, mark)
+    engines.by_voice.offers[dot.link.name] = ({}, None, time.monotonic())  # as if this reply asked "Shall I do it?"
     await asyncio.sleep(1)
     cut = len(dot.log)
     dot.wake()
     await dot.until("LISTENING", 10, cut)
     await asyncio.sleep(0.5)
     report("interrupting still works", dot.state == "LISTENING" and dot.follow_ups == count)
+    report("a change that wasn't heard to the end can't be agreed to", not engines.by_voice.offers, engines.by_voice.offers)
+    engines.by_voice = None
     await dot.quiet(cut)
 
     mark, count = len(dot.log), dot.follow_ups
@@ -595,10 +601,9 @@ async def followup():
 
 
 async def alerts():
-    from alerts import Alerts, GAP_S
+    from alerts import Alerts
 
     engines, dot, link, tools, words, long = await setup()
-    GAP_S.update(timer=2, reminder=2)
     page = asyncio.create_task(Alerts(engines.voice.rate, [dot.link], quick=engines.quick).run())
 
     def spoken(after):
@@ -615,6 +620,9 @@ async def alerts():
     await settled(2, mark)
     await asyncio.sleep(6)
     said = await words(bytes(dot.audio))
+    ends, starts = ([t for t, s in dot.log[mark:] if s == state] for state in ("IDLE", "SPEAKING"))
+    pause = starts[1] - ends[0]
+    report("with about three seconds in between", 2.5 < pause < 4.5, f"{pause:.1f} s")
     report("a reminder is said twice, then stops", spoken(mark) == 2 and said.lower().count("trash") == 2 and not timers.load(), repr(said))
 
     mark = len(dot.log)
@@ -678,7 +686,7 @@ async def alerts():
 
 async def two():
     import echo
-    from alerts import Alerts, GAP_S
+    from alerts import Alerts
 
     folder = Path(tempfile.mkdtemp(prefix="echo-two-"))
     echo.SETTINGS = folder / "echo.json"
@@ -699,7 +707,6 @@ async def two():
     b = await Dot().start()
     links = [link, b.connect(engines, name="Bedroom")]
     await asyncio.sleep(1)
-    GAP_S.update(timer=2, reminder=2)
     page = asyncio.create_task(Alerts(engines.voice.rate, [a.link, b.link], quick=engines.quick).run())
 
     async def say(text):
@@ -987,6 +994,48 @@ async def routines():
     report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
 
 
+async def researching():
+    import looking
+    import web_pages
+    import web_search
+    from alerts import Alerts
+    engines, a, b, tools, words, spoken = await two_dots()
+    engines.looking.alerts = Alerts(engines.voice.rate, [a.link, b.link])
+    pages = {"https://www.northwind.example/": "<h1>Northwind</h1><p>" + "We make routers. " * 30 + "</p><a href='/firmware'>Firmware downloads</a>",
+             "https://www.northwind.example/firmware": "<h1>Firmware for the Northwind 700</h1><p>5.1.4, stable, December 2, 2026</p><p>5.1.2, stable, August 30, 2026</p>" + "<p>Keep your settings.</p>" * 20}
+
+    def fetch(url):
+        time.sleep(3)
+        if url not in pages:
+            raise web_pages.CantOpen("the page isn't there")
+        return url, "text/html", pages[url].encode()
+
+    web_pages.fetch = fetch
+    web_search.find = lambda *_, **__: {"answer": "", "results": [{"url": "https://www.northwind.example/", "title": "Northwind routers", "content": "Firmware and manuals for every Northwind router."}]}
+    looking.WAIT_S = 4
+    looking.Asked.__init__.__defaults__ = tuple(4 if d == 15 else d for d in looking.Asked.__init__.__defaults__)
+    question = await spoken("Look on the web. What is the newest firmware version for the Northwind seven hundred router?")
+    done, heard, audio = await a.ask(question)
+    said = (await words(audio)).lower()
+    report("it says that it goes on looking", done and "research" in str(engines.agent.messages) and "5.1.4" not in said and any(w in said for w in ("look", "back", "background", "let you know", "tell you")), f"{heard!r} -> {said!r}")
+    going = len(engines.looking.jobs)
+    before = len(a.audio), len(b.audio)
+    began = time.perf_counter()
+    done, heard, audio = await b.ask(await spoken("What is the capital of France?"))
+    report("meanwhile another question works", going == 1 and done and "paris" in (await words(audio)).lower(), f"{going} going, {time.perf_counter() - began:.1f} s with the speaking")
+    for _ in range(600):
+        await asyncio.sleep(0.1)
+        if not engines.looking.jobs and len(a.audio) > before[0] and a.state == "IDLE" and not a.link.occupied:
+            break
+    await asyncio.sleep(1)
+    said = (await words(a.audio)).lower()
+    report("then the answer comes, on the Echo where it was asked", re.search(r"5\.1\.4|five point one point four|5 point 1 point 4|51\.4", said) and "firmware" in said, repr(said))
+    done, heard, audio = await a.ask(await spoken("What was that version number again?"))
+    said = (await words(audio)).lower()
+    report("and it can be asked about", done and re.search(r"5\.1\.4|five point one point four|5 point 1 point 4|51\.4", said), f"{heard!r} -> {said!r}")
+    report("the Echos never got a message they can't handle", not a.problems + b.problems, str(a.problems + b.problems))
+
+
 def _keep_count(link):
     """Start listening as if this were the tenth follow-up in a row."""
     original = link.start_listening
@@ -999,6 +1048,6 @@ def _keep_count(link):
 
 
 if __name__ == "__main__":
-    part = {"talking": talking, "waiting": waiting, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people, "routines": routines, "private": private}[sys.argv[1]]
+    part = {"talking": talking, "waiting": waiting, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people, "routines": routines, "private": private, "research": researching}[sys.argv[1]]
     asyncio.run(asyncio.wait_for(part(), 280))
     print(f"{failures} failed", flush=True)

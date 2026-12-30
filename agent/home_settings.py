@@ -47,6 +47,7 @@ VOICE_LIMITS = {  # the usual value, the lowest and the highest
 }
 LEVELS = ("none", "low", "medium", "high")
 MOST_DAYS = 90  # the longest the activity log can be kept
+RESEARCH_LIMITS = (5, 1, 30)  # minutes: the usual value, the lowest and the highest
 
 
 def _voices(found: dict) -> dict:
@@ -92,15 +93,26 @@ def _days(found: dict) -> int:
     return days
 
 
+def _minutes(found: dict) -> int:
+    """How long it may go on looking something up on the web, in the background."""
+    usual, low, high = RESEARCH_LIMITS
+    minutes = found.get("research_minutes", usual)
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not low <= minutes <= high:
+        print(f'settings.json: "research_minutes" should be a whole number from {low} to {high}, so {usual} is used', flush=True)
+        return usual
+    return minutes
+
+
 def _use(found: dict) -> None:
     """The settings that can change while it runs."""
-    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE
+    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE, RESEARCH_MINUTES
     HOME = _home(found)  # (latitude, longitude, city), or None if not filled in
     EXACT = _exact(found)
     CLOCK_24 = str(found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
     VOICES = _voices(found)
     THINKING = _thinking(found)
     ACTIVITY_DAYS = _days(found)
+    RESEARCH_MINUTES = _minutes(found)
     SPEAKING_VOICE = str(found.get("speaking_voice") or "alba").strip().lower()  # one of those in voice/voices.py
     FULL_DETAILS = found.get("activity_full_details") is True  # also log what is private, to find out what went wrong
 

@@ -238,12 +238,15 @@ def _number(value, low, high, whole=False) -> bool:
 
 def settings_wrong(given: dict) -> str:
     """What is wrong with these changes, or nothing."""
-    if unknown := set(given) - {"clock", "thinking", "voices", "activity_days", "activity_full_details", "home"}:
+    if unknown := set(given) - {"clock", "thinking", "voices", "activity_days", "activity_full_details", "research_minutes", "home"}:
         return f"there is no setting called {', '.join(sorted(unknown))}."
     if "clock" in given and given["clock"] not in (12, 24):
         return "the clock can be 12 or 24."
     if "activity_days" in given and not _number(given["activity_days"], 0, home_settings.MOST_DAYS, whole=True):
         return f"the activity log can be kept for 0 to {home_settings.MOST_DAYS} days."
+    _, low, high = home_settings.RESEARCH_LIMITS
+    if "research_minutes" in given and not _number(given["research_minutes"], low, high, whole=True):
+        return f"looking something up can take {low} to {high} minutes."
     if not isinstance(given.get("activity_full_details", False), bool):
         return "full details can be on or off."
     levels, voices = given.get("thinking", {}), given.get("voices", {})
@@ -270,8 +273,8 @@ def settings_now() -> dict:
     home, exact = home_settings.HOME, home_settings.EXACT
     return {
         "clock": 24 if home_settings.CLOCK_24 else 12, "thinking": home_settings.THINKING, "voices": home_settings.VOICES,
-        "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "home": home and {"latitude": exact[0], "longitude": exact[1], "city": home[2]},
-        "limits": {**{k: list(v) for k, v in home_settings.VOICE_LIMITS.items()}, "activity_days": [7, 0, home_settings.MOST_DAYS]},
+        "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "research_minutes": home_settings.RESEARCH_MINUTES, "home": home and {"latitude": exact[0], "longitude": exact[1], "city": home[2]},
+        "limits": {**{k: list(v) for k, v in home_settings.VOICE_LIMITS.items()}, "activity_days": [7, 0, home_settings.MOST_DAYS], "research_minutes": list(home_settings.RESEARCH_LIMITS)},
     }
 
 

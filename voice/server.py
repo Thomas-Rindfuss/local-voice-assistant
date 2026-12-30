@@ -43,7 +43,10 @@ import weather
 import who
 from activity import Activity, Entry, reads_private
 from guard import PRIVATE, REMOVED
+from helper_voice import ByVoice
 from history import History, key_of
+from looking import ROUTINE_WAIT_S, Asked, Looking
+from research import asker
 from home_agent import build_agent, thinking
 from alerts import Alerts
 from echo import EchoLink, load_settings
@@ -65,7 +68,8 @@ VOICE_PROMPT = """
 Your replies are spoken aloud, so use plain spoken words with no symbols, lists or formatting.
 You cannot check the weather, the news, the current time or anything else live unless a tool
 gives it to you. Answer well-known facts yourself, and use
-find_places for opening hours and nearby places, track_package for what the shipping emails say about a package, and web_search for news, scores and other things that change.
+find_places for opening hours and nearby places, track_package for what the shipping emails say about a package, web_search for news, scores and simple facts that change,
+and research for exact things that are inside a web page, such as the current version of something, specifications or instructions.
 If no tool can help,
 say you can't check that, and never guess or make up an answer.
 Don't announce that you're about to check or use a tool: use it, then give the answer.
@@ -74,6 +78,7 @@ sentence as it is. For a specific one, like whether to take an umbrella, answer 
 Never say the words SAY THIS or FACTS.
 What you receive is transcribed speech and may contain mistakes. If a request for a device
 doesn't make sense, ask instead of acting."""
+SETUP_TOO = "\nFor questions about yourself, such as why you did something, how you work or whether everything is connected, and to see or change your own settings, use setup_help. Never explain or guess it yourself."
 ROUTINES_TOO = "\nFor something that should happen every day, at a set time, or whenever they say a certain phrase, use the routine tools."
 
 
@@ -89,6 +94,8 @@ class Engines:
     """Models shared by the whole server, loaded once."""
 
     helper = None  # the chat on the page, which stops when the model is needed here
+    by_voice = None  # the setup assistant on the Echos
+    looking = None  # looks things up on the web, and goes on in the background if that takes long
     activity, entry, heard_as = None, None, {}  # the log, the request that is being answered, and Echo -> how alike the last voice was to each profile
 
     def __init__(self, session="voice"):
@@ -100,6 +107,8 @@ class Engines:
         self.speak_pool = ThreadPoolExecutor(1)  # text to speech: one job at a time
         self.agent_lock = asyncio.Lock()  # the page and the Echo share one agent
         self.session = session
+        self.by_voice = ByVoice(self)
+        self.looking = Looking(self, asker(home_agent.model_at(), home_agent.MODEL))
         self.quick = None if os.environ.get("MUSE_QUICK") == "0" else Quick(home_agent.DATA, self.transcriber.favour)
         self.routines = Book(home_agent.DATA, lambda text: self.quick.alone(text) is not None) if self.quick else None
         self.agent = self.build(session)  # for the page, and for everyone while there are no voice profiles
@@ -118,6 +127,9 @@ class Engines:
         """routine: for one step of a routine, which can't change routines or voice profiles. timed: nobody is waiting."""
         if self.who and not routine:
             tools = (*tools, self.profile_tool())
+        if self.by_voice and not routine:
+            tools = (*tools, self.by_voice.tool())
+            about += SETUP_TOO
         if self.routines and not routine:
             about += ROUTINES_TOO
             tools = (*tools, *self.routines.tools(person, lambda: self.who.known if self.who else ()))
@@ -128,6 +140,7 @@ class Engines:
             params=thinking(home_settings.THINKING["timed_routines" if timed else "questions"]),
             extra_tools=tools,
             memory=memory,
+            looking=self.looking.tools() if self.looking else (),
         )
 
     def apply_settings(self):
@@ -142,6 +155,12 @@ class Engines:
             agent.model.update_config(params={**agent.model.get_config()["params"], **thinking(home_settings.THINKING["questions"])})
         self.activity.days = home_settings.ACTIVITY_DAYS
         self.activity.prune()
+
+    def make_room(self):
+        """The model is needed for someone who is waiting, or for a routine."""
+        for one in (self.helper, self.looking):
+            if one:
+                one.step_aside()
 
     async def speak_with(self, name):
         """Change the voice, between two sentences. Raises an exception if it can't be loaded, and then the old one stays."""
@@ -193,6 +212,8 @@ class Engines:
         person, profiles = getattr(agent, "person", None), bool(self.who and self.who.known)
         entry = self.entry = Entry(text, place, person, self.heard_as.get(place, "") if profiles else "", reads_private(getattr(agent, "messages", [])),
                                    unknown=profiles and bool(place) and not person, full=home_settings.FULL_DETAILS)
+        if self.looking:
+            self.looking.asked = Asked(stop, agent, person, place or None, page=not place, unknown=entry.unknown)
         try:
             async for event in self.answer(text, stop, wake_word, place, agent):
                 entry.saw(event)
@@ -221,6 +242,15 @@ class Engines:
         google_tools.asked_by(getattr(agent, "person", None), page=not place)
         if quick:
             quick.heard_by(place)
+        if self.by_voice and not stop.is_set():
+            self.by_voice.take()  # left over from a request that was interrupted
+            if done := await self.by_voice.answer(text, place, getattr(agent, "person", None)):
+                self.entry.by = "rule"
+                self.entry.did([("change_settings", done[1], done[0])] if done[1] else [])
+                yield {"data": done[0] + " "}
+                await self.remember(agent, self.exchange(text, [], done[0]))
+                self.keep(agent, text, done[0], set())
+                return
         # A routine's own phrase comes first, then the rules, then a phrase that is nearly the same, and the model last.
         turn = self.routines and (self.routines.answer(text, place) or self.routines.match(text))
         plan = quick.plan(text, short=wake_word) if quick and not turn else None
@@ -234,8 +264,7 @@ class Engines:
             calls, reply = {}, ""
             if quick:
                 quick.begin()
-            if self.helper:
-                self.helper.step_aside()
+            self.make_room()
             async for event in agent.stream_async(text, cancel_signal=stop):
                 reply += event.get("data", "")
                 if reply and event.get("message", {}).get("role") == "assistant":
@@ -246,6 +275,11 @@ class Engines:
                     elif (done := part.get("toolResult")) and done["toolUseId"] in calls:
                         calls[done["toolUseId"]][2] = " ".join(c.get("text", "") for c in done["content"])
                 yield event
+            if self.by_voice and (said := self.by_voice.take()) and not stop.is_set():
+                reply = said  # the setup assistant's own words
+                yield {"data": said + " "}
+            if self.by_voice and stop.is_set():
+                self.by_voice.forget(place)  # nobody heard what a yes would be about
             if quick:
                 quick.used_by_model(list(calls.values()), reply)
                 quick.note(text, "model", [c[0] for c in calls.values()], time.perf_counter() - began)
@@ -378,8 +412,7 @@ class Engines:
         # Only the account of the person it belongs to. Otherwise somebody could add a step that reads out the email of whoever starts it.
         if key_of(google_tools.reader() or "") != key_of(person or ""):
             google_tools.asked_by(None, routine=True)
-        if self.helper:
-            self.helper.step_aside()
+        self.make_room()
         events, end = agent.stream_async(words, cancel_signal=stop), time.monotonic() + ASK_S
         while True:
             try:
@@ -399,6 +432,8 @@ class Engines:
                 entry = self.entry = Entry(place=where if isinstance(where, str) and where != "all" else "", person=routine.get("person"), by=by, routine=routine["name"],
                                            full=home_settings.FULL_DETAILS)
                 timers.here = where if isinstance(where, str) and where != "all" else ""
+                if self.looking:
+                    self.looking.asked = Asked(stop, None, routine.get("person"), where, page=by == "tried", wait=ROUTINE_WAIT_S)
                 google_tools.asked_by(routine.get("person"), routine=True)  # nobody else can make or change one of theirs
                 try:
                     async for event in self.run_routine(routine, stop, calls, used, True):
@@ -435,6 +470,8 @@ class Engines:
             guest[1] = time.monotonic()
         if self.routines:
             self.routines.asked(place)
+        if self.by_voice:
+            self.by_voice.asked(place)
 
     def keep(self, agent, text, reply, used):
         """Add the exchange to the person's history. What it read out of email and the like isn't kept."""
@@ -685,6 +722,8 @@ class Conversation:
             await speaker
         if not stop.is_set():
             await self.send(type="reply_end", turn=turn)
+        elif self.engines.by_voice:
+            self.engines.by_voice.forget("")  # it may not have been heard to the end
 
     async def speak(self, sentences, turn, stop, ended):
         first = True
@@ -784,6 +823,7 @@ async def lifespan(app):
     teller = Alerts(app.state.engines.voice.rate, links, lambda: app.state.current, app.state.engines.quick)
     app.state.links, app.state.started, app.state.trying, app.state.voice_lock = links, time.time(), set(), asyncio.Lock()
     app.state.engines.helper = helper.Helper(app.state.engines, links)
+    app.state.engines.looking.alerts, app.state.engines.by_voice.state = teller, app.state
     background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines))]
     if app.state.engines.routines:
         background.append(asyncio.create_task(RoutineClock(app.state.engines, teller).run()))
@@ -791,6 +831,7 @@ async def lifespan(app):
     if app.state.open_page:
         webbrowser.open(f"http://127.0.0.1:{PORT}")  # quicker than localhost on Windows
     yield
+    await app.state.engines.looking.close()
     running = [*background, *echos]
     for task in running:
         task.cancel()

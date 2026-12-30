@@ -12,5 +12,6 @@ What helps with what:
 - It often says it isn't sure who is speaking: first suggest a longer phrase, or recording the voice profile again. Only then match a little lower, by 0.05. Lower also means that somebody else is taken for them more easily, and could hear their email.
 - It mixes people up: match a little higher.
 - mismatch can't be above match.
+- Looking something up on the web stops too early, or goes on too long: research_minutes. 5 is usual.
 - activity_full_details: only to find a problem with private requests. It keeps the text of emails for everybody. Suggest switching it off again afterwards.
 - Home and address, phrases, devices, keys and sign-ins aren't among these. The home is under Settings, "Find your home". Google accounts are connected with Connect Google.cmd on the PC. For the rest, look in the documentation.
