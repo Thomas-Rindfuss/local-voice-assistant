@@ -20,6 +20,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "agent")]
 import fake_hue
 import google_tools
 import home_agent
+import home_settings
 import hue
 import timers
 
@@ -272,6 +273,15 @@ async def running():
     report("a routine's request can't change routines", not names and built["session"] is None, built)
     e.build("voice")
     report("a normal one can look them up", [t.tool_name for t in built["extra_tools"]] == ["find_routines", "change_routine"], built)
+    report("a question gets a little thinking", built["params"]["extra_body"] == {"chat_template_kwargs": {"reasoning_effort": "low"}}, built["params"])
+    e.build(None, "", (), None, None, True)
+    asked = built["params"]
+    e.build(None, "", (), None, None, True, True)
+    report("a timed routine more than one that someone waits for", asked == server.thinking("low") and built["params"] == server.thinking("high"), (asked, built["params"]))
+    levels = [home_settings._thinking({"thinking": given}) for given in ({"questions": "none"}, None, False, [], "none", {"questions": ["low"], "x": 1})]
+    usual = {"questions": "low", "timed_routines": "high"}
+    report("odd values for thinking", levels == [{**usual, "questions": "none"}] + [usual] * 5, levels)
+    report("thinking can be off", server.thinking("none") == {"extra_body": {"thinking_budget_tokens": 0}})
     server.build_agent = original
 
 

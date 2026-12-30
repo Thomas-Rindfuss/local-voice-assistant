@@ -8,6 +8,10 @@
   "tuya_client_id": "",
   "tuya_schema": "",
   "page_person": "",
+  "thinking": {
+    "questions": "low",
+    "timed_routines": "high"
+  },
   "voices": {
     "match": 0.4,
     "mismatch": 0.25,

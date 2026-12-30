@@ -219,6 +219,18 @@ class Waiting(str):
     """A line that only fills the time, and isn't the reply yet."""
 
 
+PAUSE_S = 0.6  # at least this much silence after such a line, because the reply is a new thought
+
+
+def pause_after(audio: bytes, rate: int) -> bytes:
+    """The silence that is missing at the end of a waiting line. If the reply takes longer, it holds nothing up."""
+    level = np.abs(np.frombuffer(audio, "<i2").astype(np.int32))
+    if not level.size or not level.max():
+        return b""
+    quiet = level.size - 1 - np.flatnonzero(level > level.max() * 0.05)[-1]
+    return bytes(2 * max(0, int(PAUSE_S * rate) - int(quiet)))
+
+
 class Announcements:
     """Leave out "I'll check that for you."-style lines the model says just before using a tool.
 

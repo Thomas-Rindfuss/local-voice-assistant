@@ -25,6 +25,9 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 - **Whose email it is:** voice profiles and accounts per person are experimental. `google_tools.account()` decides which account a
   request may read. When in doubt it must refuse. Never call it a security lock in the docs.
 - **Lines spoken while waiting** are in `WAITING` in `voice/speech.py`. They play while the tool works. Keep them shorter than the lookup.
+  `PAUSE_S` of silence follows, so the answer doesn't run into them.
+- **Never keep a reply open with silence** while waiting for the model: the Dot would not hear a new request until the answer. Send
+  `reply-coming` instead, which lights the ring. A Dot without our change ignores it.
 - Leave the web page on `127.0.0.1`. It has no login.
 
 ## Where things are
@@ -82,7 +85,7 @@ Run the tests from `voice`:
 | `tests/test_live.py`, `tests/test_times.py`, `tests/test_who.py`, `tests/test_routines.py` | No |
 | `tests/test_tts.py`, then `tests/test_listen.py` | No. The first makes the clips that the others use |
 | `tests/test_tools.py model` | Yes |
-| `tests/test_echo.py talking` (also `trouble`, `followup`, `alerts`, `two`, `nearest`, `learn`, `people`, `private`, `routines`) | Yes |
+| `tests/test_echo.py talking` (also `waiting`, `trouble`, `followup`, `alerts`, `two`, `nearest`, `learn`, `people`, `private`, `routines`) | Yes |
 | `tests/test_server.py` | Yes |
 
 After any change, run at least the first two. After changing a prompt or a tool's description, run `test_tools.py model` too. The model

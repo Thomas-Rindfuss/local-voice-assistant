@@ -2,8 +2,17 @@
 
 **This is optional.** Without it everything else works, and you say "Hey Jarvis" before each request.
 
-With it, the Dot listens for 5 more seconds after each reply. The official
-[echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) can't do that in Wyoming mode, so
+**Use it only with this assistant,** not with Home Assistant over Wyoming, which may not expect a new request while it is still
+working on an answer.
+
+With it:
+
+- The Dot listens for 5 more seconds after each reply.
+- Its ring stays lit while the assistant is still working on the answer.
+- "Hey Jarvis" and the button also work during that time: they drop that answer and start a new request. If that happens at the
+  very moment the answer begins, the new request can get lost, and you say it again.
+
+The official [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist) can't do that in Wyoming mode, so
 [follow-up-listening.patch](follow-up-listening.patch) adds it. The main README explains
 [how it works](../../README.md#follow-up-listening).
 
@@ -22,7 +31,9 @@ You need to be comfortable with a Linux command line. There is no ready-made bui
 
 In Linux, in the echo-dot-assist folder:
 
-1. Add the change. It was made for commit `e84835b` and still applied to the newest version on 28 December 2026.
+1. Add the change. It was made for commit `e84835b`, the only one it was tested with. It still applied to the newest version on
+   29 December 2026. If you added our earlier version, undo it first with `git checkout src/hassmic`, which removes any other
+   changes of your own there too.
 
    ```sh
    git apply /path/to/follow-up-listening.patch
@@ -47,7 +58,9 @@ In Linux, in the echo-dot-assist folder:
 The Dot tests the new version when it starts, and goes back to the old one by itself if that fails. An official update later
 removes the change, and you would do these steps again.
 
-This has been done on two Echo Dots, 2nd gen. It hasn't been tried on other Echos.
+The first version, with only the listening, runs on two Echo Dots, 2nd gen. The version with the ring has been tried on one of them, except
+for the button, which has only been tested in the simulation on a PC.
+Neither has been tried on other Echos.
 
 ## Licence
 

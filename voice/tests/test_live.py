@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from speech import WAITING, Announcements, speakable
+from speech import WAITING, Announcements, pause_after, speakable
 
 FIVE = ["The server is live.", "The update is now live.", "It's live!", "We're live.", "The site went live today.",
         "Your page will go live at noon.", "It will be live soon.", "Both servers are live.", "I have live weather data.",
@@ -46,5 +46,9 @@ for events, wanted in (
 if (got := spoken(("check_email",), "I can't.", look=lambda name, before: False)) != ["I can't."]:  # nothing will be looked up
     bad.append("refused")
     print("FAIL  refused ->", got)
-print(f"{len(FIVE) + len(GIVE) + 7 - len(bad)} of {len(FIVE) + len(GIVE) + 7} right")
+loud, still = b"\x00\x10" * 1000, bytes(2 * 200)
+if [len(pause_after(sound, 1000)) // 2 for sound in (loud, loud + still, loud + 5 * still, b"")] != [600, 400, 0, 0]:  # 1000 a second
+    bad.append("pause")
+    print("FAIL  the pause after a waiting line")
+print(f"{len(FIVE) + len(GIVE) + 8 - len(bad)} of {len(FIVE) + len(GIVE) + 8} right")
 sys.exit(bool(bad))

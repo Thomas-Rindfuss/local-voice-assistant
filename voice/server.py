@@ -46,7 +46,7 @@ from routine_clock import RoutineClock
 from routines import Book
 from speech import (
     CHECK_MS, MAX_SPEECH_MS, MS, PAUSES, RATE, WINDOW,
-    Announcements, SentenceSplitter, SpeechDetector, Transcriber, TurnDetector, Voice, speakable,
+    Announcements, SentenceSplitter, SpeechDetector, Transcriber, TurnDetector, Voice, Waiting, pause_after, speakable,
 )
 from who import MODEL as VOICE_MODEL, Voices
 
@@ -79,6 +79,14 @@ ROUTINE_S = 180  # a timed routine is cut short after this long, so that it can'
 speech.CLOCK_24 = home_settings.CLOCK_24
 
 
+def thinking(effort):
+    """Model settings for how long it thinks before it answers. It is silent meanwhile. "low" takes about a second and gets sums and
+    clock times right that it gets wrong without. More than that only made it slower."""
+    if effort == "none":
+        return {"extra_body": {"thinking_budget_tokens": 0}}
+    return {"max_tokens": 8000, "extra_body": {"chat_template_kwargs": {"reasoning_effort": effort}}}
+
+
 class Engines:
     """Models shared by the whole server, loaded once."""
 
@@ -103,8 +111,8 @@ class Engines:
         for _ in self.voice.stream("Ready.", threading.Event()):
             pass
 
-    def build(self, session, about="", tools=(), memory="home", person=None, routine=False):
-        """routine: for one step of a routine, which can't change routines or voice profiles."""
+    def build(self, session, about="", tools=(), memory="home", person=None, routine=False, timed=False):
+        """routine: for one step of a routine, which can't change routines or voice profiles. timed: nobody is waiting."""
         if self.who and not routine:
             tools = (*tools, self.profile_tool())
         if self.routines and not routine:
@@ -114,8 +122,7 @@ class Engines:
             session,
             extra_prompt=VOICE_PROMPT + about,
             callback_handler=None,
-            # No hidden thinking: it adds seconds of silence before each spoken reply.
-            params={"extra_body": {"thinking_budget_tokens": 0}},
+            params=thinking(home_settings.THINKING["timed_routines" if timed else "questions"]),
             extra_tools=tools,
             memory=memory,
         )
@@ -255,7 +262,7 @@ class Engines:
         return as_messages(text, calls, reply) if calls else [
             {"role": "user", "content": [{"text": text}]}, {"role": "assistant", "content": [{"text": reply}]}]
 
-    async def run_routine(self, routine, stop, calls, used):
+    async def run_routine(self, routine, stop, calls, used, timed=False):
         """Run the steps in order. One that fails doesn't stop the others. Call it with agent_lock held.
 
         Yields the words to say. "trouble" in an event says what went wrong, and "quiet" that it isn't worth waking anyone for.
@@ -290,7 +297,7 @@ class Engines:
                 yield {"data": words.strip() + "\n"}
             else:
                 try:
-                    async for event in self.ask_step(routine, words, stop):
+                    async for event in self.ask_step(routine, words, stop, timed):
                         if use := event.get("event", {}).get("contentBlockStart", {}).get("start", {}).get("toolUse"):
                             used.add(use["name"])
                         yield event
@@ -305,11 +312,11 @@ class Engines:
         else:
             quick.remember([])
 
-    async def ask_step(self, routine, words, stop):
+    async def ask_step(self, routine, words, stop, timed=False):
         """A step for the model, in a conversation of its own that isn't saved."""
         person, known = routine.get("person"), self.who.known if self.who else ()
         memory = f"person-{key_of(person)}" if person in known else None if known else "home"
-        agent = await asyncio.to_thread(self.build, None, ROUTINE_PROMPT, (), memory, None, True)
+        agent = await asyncio.to_thread(self.build, None, ROUTINE_PROMPT, (), memory, None, True, timed)
         # Only the account of the person it belongs to. Otherwise somebody could add a step that reads out the email of whoever starts it.
         if key_of(google_tools.reader() or "") != key_of(person or ""):
             google_tools.asked_by(None, routine=True)
@@ -330,7 +337,7 @@ class Engines:
             async with self.agent_lock:
                 timers.here = where if isinstance(where, str) and where != "all" else ""
                 google_tools.asked_by(routine.get("person"), routine=True)  # nobody else can make or change one of theirs
-                async for event in self.run_routine(routine, stop, calls, used):
+                async for event in self.run_routine(routine, stop, calls, used, True):
                     trouble += event.get("trouble", "")
                     if not event.get("quiet"):
                         said += event.get("data", "")
@@ -384,8 +391,12 @@ class Engines:
                 loop.call_soon_threadsafe(chunks.put_nowait, None)
 
         loop.run_in_executor(self.speak_pool, work)
+        spoken = b""
         while (audio := await chunks.get()) is not None:
+            spoken += audio
             yield audio
+        if isinstance(text, Waiting) and not stop.is_set() and (silence := pause_after(spoken, self.voice.rate)):
+            yield silence
 
 
 async def one(audio):
@@ -593,6 +604,7 @@ class Conversation:
             text = sentence if ready_made else speakable(sentence)
             if not text or stop.is_set():
                 continue
+            text = Waiting(text) if isinstance(sentence, Waiting) else text
             async for audio in one(text) if ready_made else self.engines.say(text, stop):
                 if stop.is_set():
                     continue

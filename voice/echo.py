@@ -20,6 +20,7 @@ How the Echo behaves (from its source, src/hassmic/main.c and proto_wyoming.c):
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -44,6 +45,7 @@ PING_S, DEAD_S = 5, 15  # the Echo can look connected after dropping off the Wi-
 MAX_HEADER, MAX_PAYLOAD = 64 * 1024, 1 << 20
 MAX_TEXT = 1500  # the Echo drops the connection if a message is over 8 KB
 CUT_S = 0.4  # after the wake word cuts off a reply, how long to wait for the new request before going on speaking
+MORE_S = 0.15  # nothing more to play for this long: tell the Echo that the rest is still coming
 NEVER_MIND = {"stop", "cancel", "never mind", "nevermind", "be quiet"}
 FOLLOW_UP_S = 5  # how long to listen again after a reply; "follow_up": 0 in echo.json turns it off
 MAX_FOLLOW_UPS = 10  # in a row, so a TV can't keep the conversation going for ever
@@ -338,9 +340,14 @@ class EchoLink:
                     self.person, self.trusted_until = person, 0
             else:
                 text = await self.engines.transcribe(audio)
+            if stop.is_set():
+                return  # a new request has taken its place, and a transcript now would end that one's listening
             if who and text.strip():
                 connected = 1 + sum(o.writer is not None for o in self.others)
-                if lesson := await asyncio.to_thread(who.learn, self.name, audio, text, connected):
+                lesson = await asyncio.to_thread(who.learn, self.name, audio, text, connected)
+                if stop.is_set():
+                    return
+                if lesson:
                     await self.send("transcript", {"text": text[:MAX_TEXT]})
                     if await self.say(lesson[0], stop) and lesson[1] and self.follow_up:
                         await self.send("continue-conversation")
@@ -366,6 +373,8 @@ class EchoLink:
             stop.set()  # the Echo went away
         except Exception:
             log.exception("Echo request failed")
+            if stop.is_set():
+                return
             stop.set()
             try:
                 await self.send("error", {"text": "Request failed", "code": "failed"})
@@ -428,6 +437,7 @@ class EchoLink:
             text = speakable(sentence)
             if not text or stop.is_set():
                 continue
+            text = Waiting(text) if isinstance(sentence, Waiting) else text
             entry, before = [deque(before), False, isinstance(sentence, Waiting)], []
             ready.append(entry)
             news.set()
@@ -442,7 +452,7 @@ class EchoLink:
 
     async def send_parts(self, ready, news, stop, ended):
         sound = {"rate": self.engines.voice.rate, "width": 2, "channels": 1}
-        started, played = False, True
+        started, played, coming = False, True, False
 
         async def more():
             news.clear()
@@ -454,6 +464,8 @@ class EchoLink:
                     while not ready:
                         await more()
                     if ready[0] is None:
+                        if coming and not stop.is_set():
+                            await self.send("reply-over")
                         break
                     size = 0
                     # Sentences that are already made go in the same part, so there are few joins.
@@ -489,10 +501,19 @@ class EchoLink:
                         except TimeoutError:
                             played = False
                             log.warning("the Echo didn't say it had finished playing")
+                        coming = False
+                        if waiting and not ready and not stop.is_set():  # after the answer itself, only the end is missing
+                            with contextlib.suppress(asyncio.TimeoutError):
+                                await asyncio.wait_for(more(), MORE_S)
+                            if not ready and not stop.is_set():  # keep the ring lit until the rest is there
+                                coming = True
+                                await self.send("reply-coming")
             if not started and not stop.is_set():  # nothing to say: don't leave the Echo waiting
                 await self.send("error", {"text": "No reply", "code": "no-reply"})
             return started and played
         except TimeoutError:
+            if stop.is_set():
+                return False
             stop.set()
             log.warning("no reply within %d s", REPLY_S)
             await self.send("error", {"text": "No reply in time", "code": "timeout"})

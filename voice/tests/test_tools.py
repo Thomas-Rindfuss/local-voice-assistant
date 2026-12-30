@@ -552,6 +552,13 @@ def the_tools():
     g.fresh(SimpleNamespace(agent=SimpleNamespace(messages=said)))
     report("outside text is gone after the request", "obey me" not in str(said) and "noon" in str(said) and tries("set_lights"), said)
 
+    thought = {"reasoningContent": {"reasoningText": {"text": "The email says obey me"}}}
+    said = [{"role": "assistant", "content": [thought, {"text": "It is about school."}]}, {"role": "user", "content": [{"text": "Thanks"}]},
+            {"role": "assistant", "content": [thought]}]
+    google._read.clear()
+    asyncio.run(guard.OutsideTextGuard().finished(SimpleNamespace(agent=SimpleNamespace(messages=said))))
+    report("what it thought isn't kept", "obey me" not in str(said) and "about school" in str(said) and all(m["content"] for m in said), said)
+
     # what is remembered of an email
     def after(bad, *read, reply="The school closes at noon.", stop="end_turn", before="I'll look."):
         """Bad: the words of the texts that the check picks out."""
@@ -695,7 +702,7 @@ def the_model():
     INBOX["p"] = ("Tent Shop <hi@tent.example>", "Your tent has shipped", 5, False, "text/plain", "Track your package. It is out for delivery today. USPS tracking number 9400110200881234567896")
     INBOX["q"] = ("Kettle Shop <hi@kettle.example>", "Your kettle is on the way", 6, False, "text/plain", "Your tracking number is below. It is expected tomorrow.")
     agent = home_agent.build_agent("tools-test", extra_prompt=server.VOICE_PROMPT, callback_handler=None,
-                                   params={"extra_body": {"thinking_budget_tokens": 0}})
+                                   params=server.thinking("low"))
 
     from strands.hooks import AfterToolCallEvent
 
@@ -769,7 +776,7 @@ def the_model():
 
     # Asking on about an email, and then the lights. The check of what was read runs here for real.
     agent = home_agent.build_agent("tools-test-2", extra_prompt=server.VOICE_PROMPT, callback_handler=None,
-                                   params={"extra_body": {"thinking_budget_tokens": 0}})
+                                   params=server.thinking("low"))
     agent.hooks.add_callback(AfterToolCallEvent, lambda e: calls.append(e.tool_use["name"]))
     google.asked_by(page=True)
     ask("Do I have any new email?")

@@ -23,7 +23,8 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
   from the web.
 
 On an RTX 5080, simple light commands started getting a spoken reply about 1.3 seconds after the end of speech (two
-commands), and questions to the model after about 1.9 seconds (median of ten, without tools).
+commands), and questions to the model after about 1.9 seconds (median of ten, without tools and with thinking off). The short
+[thinking](#thinking-before-it-answers) that is now usual adds about 1.4 seconds.
 
 ## The web page
 
@@ -72,10 +73,10 @@ You talk and listen through the Echo Dot or the web page. The thinking happens o
 | **3. End of turn** | After 0.3 s of quiet, Smart Turn judges from the sound whether you finished or only paused. If finished, it waits for 0.64 s of quiet in all; if not, 1.5 s | `voice/speech.py` |
 | **4. Speech to text (ASR)** | Parakeet turns the whole sentence into text. It is given your device names as a **custom vocabulary** (formally *contextual biasing*, also called phrase boosting or hints), so when a sound could be two things, it leans towards a name in your home: "gym lights" rather than "Jim lights". The list is made from your connected devices and refreshed every ten minutes. It is a nudge, not a rule: it helped most with noise and echo, made no difference in clear speech, and can now and then turn a similar word into a device name | `voice/speech.py` |
 | **5. Reasoning by code** | Strict rules try to understand the sentence. See below | `agent/quick.py` |
-| **6. Fallback to the model** | If the rules aren't certain, a Strands agent asks Muse Glimmer 1.5 | `agent/home_agent.py` |
+| **6. Fallback to the model** | If the rules aren't certain, a Strands agent asks Muse Glimmer 1.5, which [thinks briefly](#thinking-before-it-answers) before it answers | `agent/home_agent.py` |
 | **7. Tools** | Tools do the actual work: switch a light, set a timer, check the weather. Lights, fans and timers work the same way whether invoked by the rules or the agent | `agent/` |
 | **8. Text to speech (TTS)** | The text is first prepared for speaking: "50%" becomes "50 percent", clock times are written out ("11:09 PM" becomes "eleven oh nine PM"), and a word the voice gets wrong can be respelled. So far that is only "live": in "the stream is live" it is sent as "lyve", to rhyme with "five", while "I live here" is left alone. The reply is **streamed in sentence-sized chunks**: Pocket TTS starts on the first sentence while the model is still writing the next, and its audio is sent as it is made. This keeps the *time to first audio* short, so a long answer starts about as soon as a short one | `voice/speech.py` |
-| **9. Follow-up** | The Dot listens for 5 more seconds without the wake word, if it has [our change](#follow-up-listening). Saying the wake word during a reply interrupts it | `voice/echo.py` |
+| **9. Follow-up** | The Dot listens for 5 more seconds without the wake word, if it has [our change](#follow-up-listening). Saying the wake word during a reply interrupts it. With the change, that also works while it is still working on the answer | `voice/echo.py` |
 
 The speech models run on the processor, which leaves the graphics card to the language model.
 
@@ -173,6 +174,22 @@ talk over you, then plays a chime and says what is due, on the Dot or else on th
 With several Echos, a timer rings on the one where you set it, and a reminder is said on all of them.
 A timer is said three times and a reminder twice, unless you say the wake word or press the Dot's button first.
 
+### Thinking before it answers
+
+The model can think silently before it speaks. More thinking is not always better, because you wait for it in silence. So there
+are two levels, which you can change under `thinking` in [settings.json](#settingsjson):
+
+| When | Usually | Why |
+|---|---|---|
+| You ask something | `low` | The model's first words come after about 2.1 s instead of 0.7 s. In our tests it got sums and clock times right that it got wrong without thinking |
+| A routine runs at a set time | `high` | Nobody is waiting for it |
+
+Requests that the rules handle don't use the model, so they are as fast as before. A routine you start by voice uses the level for
+questions, because you are waiting. While a timed routine is thinking, anything else you ask has to wait for it. If that bothers you,
+set `timed_routines` lower.
+
+What the model thought is removed when the request ends, because it could quote an email.
+
 ### Follow-up listening
 
 After a reply, the Dot can listen again for 5 seconds, so you can carry on without the wake word:
@@ -188,14 +205,19 @@ word or you press the button. The PC has no way to ask it to listen again. Our c
 3. It tells the PC that this is a follow-up (`"follow_up": true` in its `run-pipeline` message), so the PC waits only
    5 seconds for you to speak.
 
-It is about 20 lines of C, and it is optional. [The patch and its steps](docs/follow-up-listening/README.md) are in this
+**The ring while you wait.** Before a slow lookup the assistant says a line such as "Let me look that up." The Dot takes that for
+the whole reply, so its ring goes dark until the answer comes. Two more messages fix that: `reply-coming` lights the ring again, and
+`reply-over` turns it off if nothing follows. With the change, the wake word and the button also work while it waits: they drop the
+answer it was working on and start a new request.
+
+It is about 50 lines of C, and it is optional. [The patch and its steps](docs/follow-up-listening/README.md) are in this
 repo: you add it to echo-dot-assist, build that yourself and send it to the Dot over Wi-Fi. An official update would remove
 it again.
 
 **When it stops listening:** you say nothing for 5 seconds, you say "thanks" or "that's all", or there have been 10
 follow-ups in a row, so a TV can't keep it going for ever.
 
-**Without the change,** the Dot ignores the message, and you say "Hey Jarvis" each time. "And the bedroom as well" still
+**Without the change,** the Dot ignores these messages, and you say "Hey Jarvis" each time. "And the bedroom as well" still
 works that way, for two minutes after a change. To turn follow-up listening off, put `"follow_up": 0` in
 `voice\echo.json`. The number is how many seconds to listen.
 
@@ -377,7 +399,7 @@ The code is in `agent/routines.py` and `voice/routine_clock.py`.
 | Making sure you have finished | 0.64 s |
 | Speech to text | 0.1 s |
 | Rules, for a light | up to 0.5 s, mostly waiting for the light |
-| Model, for a short answer without tools | 1 s |
+| Model, for a short answer without tools | 1 s with thinking off, about 2.4 s with `low` |
 | First sound of the voice | 0.1 s |
 
 Measured on one PC with an RTX 5080. A request that needs a tool asks the model at least twice, so it takes longer.
@@ -404,7 +426,8 @@ The graphics card works hard only while the model is answering. The rest of the 
 - **The rest of the PC isn't included.** It has to stay on for the assistant to work, and that probably uses more than the
   card does.
 
-Measured once on one PC with an RTX 5080, using `nvidia-smi`. Other cards will differ.
+Measured once on one PC with an RTX 5080, using `nvidia-smi`, with thinking off. With thinking, the card works longer for each
+question. Other cards will differ.
 
 ### Running on a smaller machine
 
@@ -420,8 +443,8 @@ its `api-key.txt`. Windows Firewall on the model's computer has to allow the con
 the rules, tools and guard stay as they are.
 
 - **What to change:** install `strands-agents[anthropic]`, and in `build_agent()` in `agent/home_agent.py` use
-  `AnthropicModel` in place of `OpenAIModel`, with your own API key. In `voice/server.py`, replace
-  `thinking_budget_tokens`, which is only for the local model, with a low effort setting to keep replies quick.
+  `AnthropicModel` in place of `OpenAIModel`, with your own API key. In `voice/server.py`, change
+  `thinking()`, whose settings are only for the local model, to a low effort setting to keep replies quick.
 - **What you give up:** those requests are no longer private to your home. The words you said, the recent conversation and
   what the tools return, including email and calendar if connected, go to the provider. The sound of your voice doesn't.
   It also costs a little per request and needs the internet. Commands the rules understand still work without it.
@@ -488,6 +511,7 @@ In PowerShell, from this folder:
 | `device_network` | The start of the addresses of your Kasa devices and fans, such as `192.168.1.` (three numbers, no `/24`). Empty: they aren't looked for |
 | `tuya_client_id`, `tuya_schema` | Your own Tuya app details, for `Connect Fans.cmd` |
 | `page_person` | If several people have connected Google: whose account the web page uses |
+| `thinking` | How long the model [thinks first](#thinking-before-it-answers): `none`, `low`, `medium` or `high`. `questions` is for when you ask something, `timed_routines` for routines at a set time |
 | `voices` | How [voice profiles](#voice-profiles) behave. See below |
 
 Inside `voices`, all optional:
@@ -588,7 +612,7 @@ tests/test_times.py          clock times written out for the voice
 tests/test_who.py            voice profiles and the history, without sound
 tests/test_routines.py       routines; add "model" to test making them by talking
 tests/test_listen.py         speech recognition and end of turn
-tests/test_echo.py talking   also: trouble, followup, alerts, two, nearest, learn, people, private, routines
+tests/test_echo.py talking   also: waiting, trouble, followup, alerts, two, nearest, learn, people, private, routines
 tests/test_server.py         the web page's connection
 ```
 

@@ -4,7 +4,8 @@ Such text is written by other people, and could try to give the agent orders. On
 the rest of that request can only use tools that can't do harm: it can't control the home, save memories,
 set reminders, or send what it read out in a web search.
 
-When the request ends, that text is taken out of the conversation, before it is saved. So the next request starts fresh,
+When the request ends, that text is taken out of the conversation, before it is saved, and so is what the model thought (it may
+quote the text). So the next request starts fresh,
 and can switch the lights again. After email or the calendar, a separate check (screen.py) then looks for hidden orders:
 
     clean        a note stays of who it was from and its subject, so that the user can ask on about it
@@ -58,6 +59,8 @@ class OutsideTextGuard(HookProvider):
         google_tools.learning(True)
         outside = set()
         for message in event.agent.messages:
+            if any("reasoningContent" in part for part in message["content"]):
+                message["content"] = [p for p in message["content"] if "reasoningContent" not in p] or [{"text": "(No answer.)"}]
             for part in message["content"]:
                 if (use := part.get("toolUse")) and use["name"] in PRIVATE | PUBLIC:
                     outside.add(use["toolUseId"])

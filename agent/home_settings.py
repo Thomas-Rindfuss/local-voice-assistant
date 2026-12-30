@@ -59,6 +59,19 @@ def _voices(found: dict) -> dict:
     return result
 
 
+def _thinking(found: dict) -> dict:
+    """How long the model thinks first: "none", "low", "medium" or "high"."""
+    result = {"questions": "low", "timed_routines": "high"}
+    given = found.get("thinking")
+    for name, value in given.items() if isinstance(given, dict) else [] if given is None else [("thinking", given)]:
+        if name in result and value in ("none", "low", "medium", "high"):
+            result[name] = value
+        else:
+            print(f'settings.json: "{name}": {value!r} isn\'t known. Inside "thinking", "questions" and "timed_routines" can be '
+                  '"none", "low", "medium" or "high". The usual is used', flush=True)
+    return result
+
+
 _found = _load()
 HOME = _home(_found)  # (latitude, longitude, city), or None if not filled in
 HUE_ONE_ROOM = str(_found.get("hue_one_room") or "").strip()
@@ -68,4 +81,5 @@ TUYA_SCHEMA = str(_found.get("tuya_schema") or "").strip()
 PAGE_PERSON = str(_found.get("page_person") or "").strip()  # whose Google account the web page uses, if there are several
 CLOCK_24 = str(_found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
 VOICES = _voices(_found)
+THINKING = _thinking(_found)
 NO_HOME = "The home location isn't set up. Ask which town they mean, or tell the user to fill in settings.json."

@@ -1,23 +1,57 @@
 diff --git a/src/hassmic/core.h b/src/hassmic/core.h
-index 283dcb9..743c571 100644
+index 283dcb9..d97d7d3 100644
 --- a/src/hassmic/core.h
 +++ b/src/hassmic/core.h
-@@ -126,6 +126,7 @@ int  core_mic_denoise(int set);                 /* noise reduction on what the p
+@@ -126,6 +126,8 @@ int  core_mic_denoise(int set);                 /* noise reduction on what the p
  void core_pipeline_finish(void);
  int  core_follow_up(void);                       /* the pipeline being started answers a question: no wake word stage, even with -w remote */
  void core_restart_after(void);                  /* start another pipeline once the current one has finished */
++void core_reply_coming(int on);                 /* lock held: from rest, look busy again: more of the reply is on its way (on 0: there is none after all) */
 +int  core_listen_again(void);                   /* lock held: start one now, from rest, without the wake word; 1: it listens */
  int  core_wake_run_ended(int failed);            /* lock held: a run ended during a reply; 1: the one that only listened for the wake word */
  void core_wake_clip_outcome(const char *event);   /* lock held: what Home Assistant said of this run's own wake word, onto its clip (wakeclip.h) */
  void core_run_over(void);                        /* lock held: the run has ended while its reply is (about to be) spoken; with -w remote the wake word may cut it */
 diff --git a/src/hassmic/main.c b/src/hassmic/main.c
-index 23d22ac..274b8f8 100644
+index 23d22ac..3b28932 100644
 --- a/src/hassmic/main.c
 +++ b/src/hassmic/main.c
-@@ -1971,6 +1971,19 @@ static void trigger(int touch, uint64_t from)
+@@ -1930,6 +1930,20 @@ static void trigger(int touch, uint64_t from)
+             wake_sound_word();
+             pipeline_start(from, PLUGIN_REQ_WAKE_WORD);
+         }
++    } else if (state == THINKING && !proto->cancel && connected && satellite_running && !core_muted()) {
++        /* Wyoming has no cancel, but a client that gets a run-pipeline while it works on a reply can drop that one (ours
++         * does).  Without this the wake word and the button did nothing until the reply began */
++        LOGT(LOG_REQUESTS, "%s: a new request in place of the one being answered\n", touch ? "button" : "wake word");
++        req_ending(PLUGIN_REQEND_CANCELLED);
++        barge_in = 0;
++        core_pipeline_finish();
++        if (state == IDLE) {
++            wake_cut_ms = mono_ms();
++            if (touch) wake_phrase[0] = 0;
++            if (touch) sound_request(SND_TOUCH);
++            else wake_sound_word();
++            pipeline_start(touch ? 0 : from, touch ? PLUGIN_REQ_BUTTON : PLUGIN_REQ_WAKE_WORD);
++        }
+     } else if (!connected || !satellite_running || core_muted()) {
+         /* Nothing to talk to, or privacy latch on.  Without Home Assistant the Echo used to do nothing at all here: no
+          * sound, no ring, no log line, so "it does not listen" during an HA restart or a lost link looked like a deaf
+@@ -1971,6 +1985,31 @@ static void trigger(int touch, uint64_t from)
      pthread_mutex_unlock(&core_lock);
  }
  
++/* Lock held.  The client has played a line that only fills the time ("let me look that up") and works on the rest: the
++ * ring shows thinking until it comes, as before the reply began, and the wake word or the button starts a new request (trigger).
++ * Only from rest, so a wake word since then keeps the Echo; PIPELINE_TIMEOUT ends it if nothing comes */
++void core_reply_coming(int on)
++{
++    if (on) {
++        if (state != IDLE || atomic_load(&streaming) || !core_local_wake || !connected || !satellite_running) return;
++        if (atomic_load(&alarm_on) || call_was != CALL_IDLE) return;
++        core_set_state(THINKING);
++    } else if (state == THINKING && !atomic_load(&streaming)) core_pipeline_finish();
++}
++
 +/* Lock held.  The client asks for another request now, its reply played to the end: no wake word, as a follow-up
 + * (Wyoming's continue-conversation).  Only from rest: a wake word or the button since then has the Echo already, and
 + * -w remote's stream is a run of its own.  Not over a ringing timer or a call, not muted.  The ring alone shows it, no
@@ -35,7 +69,7 @@ index 23d22ac..274b8f8 100644
   * Lock held (Sendspin's adm_lock nests inside core_lock, as for the volume).  1 = something played and was paused */
  static long long music_stopped_ms;                  /* core_lock: when a stop last paused music */
 diff --git a/src/hassmic/proto_wyoming.c b/src/hassmic/proto_wyoming.c
-index 0bd857c..d9dbee2 100644
+index 0bd857c..eeca89b 100644
 --- a/src/hassmic/proto_wyoming.c
 +++ b/src/hassmic/proto_wyoming.c
 @@ -14,6 +14,7 @@
@@ -55,13 +89,16 @@ index 0bd857c..d9dbee2 100644
      send_event("run-pipeline", data, NULL, 0);
  }
  
-@@ -64,6 +65,9 @@ static void handle(const struct wy_event *ev)
+@@ -64,6 +65,12 @@ static void handle(const struct wy_event *ev)
      else if (!strcmp(t, "describe")) send_info();
      else if (!strcmp(t, "run-satellite")) { LOGT(LOG_NETWORK, "satellite: running\n"); core_link(1, 1); }
      else if (!strcmp(t, "pause-satellite")) core_link_pause();
 +    /* Ours, not Wyoming's: listen again without the wake word, sent once the reply's last "played" is in.  The run it
 +     * starts says "follow_up"; none starts when the Echo is busy, muted or ringing (core_listen_again) */
 +    else if (!strcmp(t, "continue-conversation")) { again = 1; core_listen_again(); again = 0; }
++    /* Ours too: after "played", more of the reply is on its way, or there was none after all (core_reply_coming) */
++    else if (!strcmp(t, "reply-coming")) core_reply_coming(1);
++    else if (!strcmp(t, "reply-over")) core_reply_coming(0);
      /* Home Assistant's wake word (-w remote): as ESPHome's WAKE_WORD_END, what the Echo does on one of its own (the
       * sound, the ring, listening mode) and where a request begins, a plugin's copy with it (core_remote_wake).  Until
       * a review of b294fa0 (M3) only the state: no copy under Wyoming, and the transcript went to the last request's

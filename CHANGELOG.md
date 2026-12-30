@@ -19,6 +19,12 @@ What you would notice when using or setting up the assistant, newest first. The 
   hidden orders. An email that looks suspicious isn't noted.
 - **Interrupting an answer** with the wake word no longer sometimes lets the old answer go on.
 - **Packages:** "Where's my package?" finds the shipping emails and tells you what they say. There is no live tracking.
+- **It thinks briefly before it answers.** That adds about 1.4 seconds to questions for the model, and it now gets sums and clock times
+  right that it got wrong. Simple commands are as fast as before. Timed routines think longer. Change it with `thinking` in
+  `settings.json`. See [Thinking](README.md#thinking-before-it-answers).
+- **The Echo's ring stays lit while you wait,** and "Hey Jarvis" works then too. This needs the new version of our
+  [change to the Dot](docs/follow-up-listening/README.md). Without it, everything works as before.
+- **A short pause** between "Let me look that up" and the answer.
 - **No long silence:** before a slow lookup, such as email or a web search, it says a short line like "Let me go through your emails."
   while it is already looking.
 - **Routines:** steps that run when you say a phrase or at a set time. Make them by talking, or edit their files. See
@@ -28,7 +34,7 @@ What you would notice when using or setting up the assistant, newest first. The 
 - **New settings:** `voices` in `settings.json` sets how sure a match must be, and how long things are remembered. `page_person` says whose
   Google account the web page uses.
 
-**If you already have it installed,** it needs one new package and one new model (27 MB). Run these again:
+**If you already have an earlier version installed,** it needs one new package and one new model (27 MB). Run these again:
 
 ```powershell
 voice\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt

@@ -68,6 +68,7 @@ class Dot:
         self.link, self.stock, self.follow_ups = None, False, 0
         self.recorded = None  # frames already recorded when the wake word is recognised. None: all of them
         self.confirms = True  # says when it has finished playing
+        self.older = False  # without reply-coming, and deaf to the wake word while it is thinking
 
     def connect(self, engines, follow_up=0, name="Echo"):
         self.link = EchoLink(engines, "127.0.0.1", self.port, follow_up=follow_up, name=name)
@@ -150,6 +151,12 @@ class Dot:
             if self.state == "IDLE" and not self.streaming and self.ready and not self.muted:
                 self.follow_ups += 1
                 self.pipeline(follow_up=True)
+        elif kind == "reply-coming" and not self.older:  # core_reply_coming: only from rest
+            if self.state == "IDLE" and not self.streaming and self.ready:
+                self.set_state("THINKING")
+        elif kind == "reply-over" and not self.older:
+            if self.state == "THINKING" and not self.streaming:
+                self.finish()
         elif kind == "error":
             self.note("error " + data["code"])
             if self.state != "SPEAKING":
@@ -215,6 +222,10 @@ class Dot:
         elif self.state == "SPEAKING":
             self.note("cut")
             self.flush = self.barge = True
+        elif self.state == "THINKING" and self.ready and not self.older:
+            self.note("cut")
+            self.finish()
+            self.pipeline()
 
     async def until(self, state, seconds=30, after=0):
         end = time.perf_counter() + seconds
@@ -343,6 +354,105 @@ async def talking():
     report("a long reply arrives complete", done and len(said.split()) > 40, f"{len(audio) / 48000:.0f}s in {parts} parts, ends {said[-60:]!r}")
     report("the Echo never got a message it can't handle", not dot.problems, str(dot.problems))
     link.cancel()
+
+
+async def waiting():
+    """The ring while it works on an answer, and the wake word during that time. The answers are made up."""
+    engines, dot, link, tools, words, long = await setup()
+    plan, asked = {}, []
+
+    async def ask(text, stop, **_):
+        asked.append(text)
+        first = len(asked) == 1
+        slow = plan.get("slow", 0) if first else 0
+        if plan.get("tool") and first:
+            yield {"event": {"contentBlockStart": {"start": {"toolUse": {"name": "web_search"}}}}}
+        for _ in range(int(slow * 20)):
+            await asyncio.sleep(0.05)
+        if not (plan.get("empty") and first):
+            yield {"data": "The parcel comes tomorrow morning." if first else "This is the second answer."}
+        if plan.get("late") and first:  # such as the check for hidden orders
+            await asyncio.sleep(6)
+
+    engines.ask, hear = ask, engines.transcribe
+
+    async def go(**given):
+        plan.clear()
+        plan.update(given)
+        asked.clear()
+        dot.audio = bytearray()
+        mark = len(dot.log)
+        dot.wake(clip(5))
+        return mark
+
+    def dark(mark):
+        """How long the ring was dark before the reply was over."""
+        log = [(t, s) for t, s in dot.log[mark:] if s in ("IDLE", "LISTENING", "THINKING", "SPEAKING")]
+        return sum(b[0] - a[0] for a, b in zip(log, log[1:]) if a[1] == "IDLE")
+
+    mark = await go(tool=True, slow=5)
+    done = await dot.quiet(mark)
+    await asyncio.sleep(0.3)
+    states = [s for _, s in dot.log[mark:]]
+    said = await words(bytes(dot.audio))
+    report("the ring stays lit between a waiting line and the answer", done and dark(mark) < 0.6 and states[-1] == "IDLE"
+           and states.count("THINKING") == 2 and "morning" in said, f"dark for {dark(mark):.1f}s, {states}, {said!r}")
+
+    mark = await go(tool=True, slow=6)
+    await dot.until("SPEAKING", 30, mark)
+    await dot.until("IDLE", 30, mark)
+    await dot.until("THINKING", 5, dot.log.index(next(x for x in dot.log[mark:] if x[1] == "IDLE")))
+    await asyncio.sleep(0.5)
+    cut, dot.audio = len(dot.log), bytearray()
+    dot.wake(clip(0))
+    heard_again = await dot.until("LISTENING", 1, cut)
+    done = await dot.quiet(cut)
+    said = await words(bytes(dot.audio))
+    report("the wake word after a waiting line", heard_again and done and len(asked) == 2 and "second" in said and "morning" not in said, repr(said))
+
+    mark = await go(slow=4)
+    await dot.until("THINKING", 30, mark)
+    await asyncio.sleep(1.5)
+    cut = len(dot.log)
+    dot.wake(clip(0))
+    heard_again = await dot.until("LISTENING", 1, cut)
+    done = await dot.quiet(cut)
+    said = await words(bytes(dot.audio))
+    report("the wake word before the first words", heard_again and done and len(asked) == 2 and "second" in said and "morning" not in said, repr(said))
+
+    async def slowly(audio):
+        text = await hear(audio)
+        await asyncio.sleep(0.8)
+        return text
+
+    engines.transcribe = slowly
+    mark = await go()
+    await dot.until("THINKING", 30, mark)
+    await asyncio.sleep(0.2)
+    cut = len(dot.log)
+    dot.wake(clip(0))
+    done = await dot.quiet(cut)
+    engines.transcribe = hear
+    report("the wake word while it is still working out what was said", done and len(asked) == 1 and bool(dot.audio)
+           and any(s == "SPEAKING" for _, s in dot.log[cut:]), f"{asked} {[s for _, s in dot.log[cut:]]}")
+
+    mark = await go(tool=True, slow=3, empty=True)
+    done = await dot.quiet(mark)
+    await asyncio.sleep(0.5)
+    report("nothing more to say: the ring goes out", done and dot.state == "IDLE" and not dot.streaming, f"{[s for _, s in dot.log[mark:]]}")
+
+    mark = await go(late=True)
+    done = await dot.quiet(mark)
+    await asyncio.sleep(0.3)
+    states = [s for _, s in dot.log[mark:]]
+    report("after the answer the ring doesn't light again", done and states.count("THINKING") == 1 and "SPEAKING" in states, f"{states}")
+
+    dot.older = True
+    mark = await go(tool=True, slow=3)
+    done = await dot.quiet(mark)
+    said = await words(bytes(dot.audio))
+    report("a Dot without this update works as before", done and "morning" in said, repr(said))
+    report("nothing went wrong", not dot.problems, dot.problems)
 
 
 async def trouble():
@@ -887,6 +997,6 @@ def _keep_count(link):
 
 
 if __name__ == "__main__":
-    part = {"talking": talking, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people, "routines": routines, "private": private}[sys.argv[1]]
+    part = {"talking": talking, "waiting": waiting, "trouble": trouble, "followup": followup, "alerts": alerts, "two": two, "nearest": nearest, "learn": learn, "people": people, "routines": routines, "private": private}[sys.argv[1]]
     asyncio.run(asyncio.wait_for(part(), 280))
     print(f"{failures} failed", flush=True)
