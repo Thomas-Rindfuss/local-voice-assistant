@@ -19,9 +19,11 @@ import fans
 import hue
 import kasa
 import quick
+import tasks
 import timers
 
 TEMP = Path(tempfile.mkdtemp(prefix="quick-test-"))
+tasks.FOLDER = TEMP / "assistant"
 timers.FILE = TEMP / "timers.json"
 home = fake_hue.install()
 hue.ONE_ROOM = "Kitchen"

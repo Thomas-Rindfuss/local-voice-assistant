@@ -22,9 +22,11 @@ import google_tools
 import home_agent
 import home_settings
 import hue
+import tasks
 import timers
 
 TEMP = Path(tempfile.mkdtemp(prefix="routines-test-"))
+tasks.FOLDER = TEMP / "assistant"
 timers.FILE, home_agent.DATA = TEMP / "timers.json", TEMP
 google_tools.FOLDER, google_tools.TOKEN_FILE = TEMP / "google", TEMP / "google" / "token.bin"
 home = fake_hue.install()

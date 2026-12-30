@@ -1,4 +1,4 @@
-// Routines, the activity log, settings and status. $ comes from talk.js.
+// Routines, the activity log, settings and status. $ comes from talk.js, and the Tasks page is in tasks.js.
 // Text from the server is only ever put in as text, never as HTML: it can hold words from web pages.
 
 // ---- building blocks ----
@@ -29,19 +29,19 @@ async function api(method, path, body) {
     answer = await fetch("/api/" + path, { method, headers: method === "GET" ? {} : { "Content-Type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
   } catch { throw new Error("The voice server isn't answering. Is it running?"); }
   const found = await answer.json().catch(() => ({}));
-  if (!answer.ok) throw new Error(found.error || (typeof found.detail === "string" && found.detail) || `Something went wrong (${answer.status}).`);
+  if (!answer.ok) throw Object.assign(new Error(found.error || (typeof found.detail === "string" && found.detail) || `Something went wrong (${answer.status}).`), { found });
   return found;
 }
 function toast(text, bad = false) {
   const el = h("div", { cls: "toast" + (bad ? " bad" : "") }, text);
   $("toasts").append(el); setTimeout(() => el.remove(), bad ? 7000 : 3000);
 }
-function confirmBox(title, text, action) {
+function confirmBox(title, text, action, danger = true) {
   return new Promise(done => {
     const box = $("ask"), finish = yes => { box.onclose = null; box.close(); done(yes); };
     box.replaceChildren(h("h2", { id: "ask-title" }, title), h("p", {}, text),
       h("div", {}, h("button", { type: "button", cls: "btn", onclick: () => finish(false) }, "Cancel"),
-        h("button", { type: "button", cls: "btn danger primary", onclick: () => finish(true) }, action)));
+        h("button", { type: "button", cls: "btn primary" + (danger ? " danger" : ""), onclick: () => finish(true) }, action)));
     box.onclose = () => done(false); box.showModal();
   });
 }
@@ -65,7 +65,7 @@ function dayOf(d) {
 const secs = s => s === undefined || s === null ? "" : s < 0.05 ? "under 0.1 s" : s < 10 ? s.toFixed(1) + " s" : Math.round(s) + " s";
 
 // ---- which page ----
-const VIEWS = { talk: null, routines: showRoutines, activity: showActivity, settings: showSettings, status: showStatus };
+const VIEWS = { talk: null, tasks: showTasks, routines: showRoutines, activity: showActivity, settings: showSettings, status: showStatus };
 let view = "talk", refresher = null;
 function go() {
   const wanted = location.hash.slice(1);
@@ -80,6 +80,7 @@ function go() {
   if (before !== view) $("main").scrollTop = 0;
   VIEWS[view]?.();
   if (view === "status") refresher = setInterval(() => !document.hidden && showStatus(), 5000);
+  if (view === "tasks") refresher = setInterval(() => !document.hidden && !$("editor").open && !$("ask").open && showTasks(true), 4000);
   if (view === "activity") refresher = setInterval(() => !document.hidden && newActivity(), 4000);
 }
 addEventListener("hashchange", go);

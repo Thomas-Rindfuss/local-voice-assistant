@@ -13,18 +13,19 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 - **Never print, log or commit keys or private data:** `*-key.txt`, `*.bin`, `agent/data/`, `agent/google/`, `settings.json`,
   `voice/echo.json`. `.gitignore` leaves them out; keep it so. Checking that a file exists is fine.
 - **Don't switch real devices, set real timers or change saved data while testing.** Use the tests, which have made-up devices.
-  In your own scripts, point `timers.FILE` and `home_agent.DATA` at a temporary folder first.
+  In your own scripts, point `timers.FILE`, `tasks.FOLDER` and `home_agent.DATA` at a temporary folder first.
 - **Ask the user before** downloading models or programs, changing their router, or updating their Echo. They do sign-ins and type
   passwords themselves.
 - **Say "Done" only when the device confirmed it,** and "Nothing changed" otherwise. The model repeats what a tool says.
 - **Text from outside is untrusted.** After a tool has read email, the calendar, the web or map listings, `agent/guard.py` blocks device
-  control, reminders and memory for the rest of that request. A new tool is blocked there by default. Add it to `ALWAYS` only if it can do no harm.
+  control, reminders, changing tasks and memory for the rest of that request. A new tool is blocked there by default. Add it to `ALWAYS` only if it can do no harm.
 - **What is remembered of an email** goes through `agent/screen.py` first. If that check fails, remember nothing. It can miss things, so
   never loosen the guard because of it.
 - **Send as little as possible to outside services.** Requests use `home_settings.HOME`, which is rounded. `home_settings.EXACT` is only for distances on the PC: never send it or give it to the
   model. An address is sent only when the user types it into Settings and presses Find.
 - **Whose email it is:** voice profiles and accounts per person are experimental. `google_tools.account()` decides which account a
   request may read. When in doubt it must refuse. Never call it a security lock in the docs.
+- **Between people in the home, usefulness comes first:** keep their things apart where it costs nothing, without extra questions or refusals.
 - **Lines spoken while waiting** are in `WAITING` in `voice/speech.py`. They play while the tool works. Keep them shorter than the lookup.
   `PAUSE_S` of silence follows, so the answer doesn't run into them.
 - **Never keep a reply open with silence** while waiting for the model: the Dot would not hear a new request until the answer. Send
@@ -45,10 +46,11 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `agent/lights.py` | The light tools, over `hue.py` and `kasa.py` |
 | `agent/fans.py` | Tuya ceiling fans. `connect_fans.py` gets their keys |
 | `agent/timers.py`, `voice/alerts.py` | Timers and reminders, and saying them aloud |
+| `agent/tasks.py`, `agent/task_tools.py`, `voice/tasks_page.py`, `voice/web/tasks.js` | The task list. Every change goes through `tasks.py`, under one lock. `Engines.use_tasks()` decides whose list, never the model. Before emails may feed it, `see_tasks` must count as outside text |
 | `agent/weather.py`, `places.py`, `web_search.py`, `google_tools.py` | Weather, local businesses, web search, read-only Gmail and Calendar |
 | `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
 | `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |
-| `voice/admin.py`, `voice/web/` | The web page: Talk, Routines, Activity, Settings, Status, and who may use them |
+| `voice/admin.py`, `voice/web/` | The web page: Talk, Tasks, Routines, Activity, Settings, Status, and who may use them |
 | `voice/helper.py`, `voice/skills/`, `voice/web/helper.js` | The setup assistant in the corner of the page. Its tools only read, or make a card. Only `Helper.apply()`, called by the Apply button, or a spoken "yes" in `helper_voice.py` saves. Keep it that way: the log holds text from strangers |
 | `voice/activity.py` | The activity log: how each answer came about, and what is left out |
 | `voice/voices.py` | The voices to choose from, with their checksums. `voice/web/samples` has a recording of each. Only add voices that may be used commercially |
@@ -78,7 +80,7 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 2. Return short, plain sentences, also when something fails. Don't raise errors at the model.
 3. Add it to `tools=[...]` in `build_agent()` in `agent/home_agent.py`. If it controls a kind of device the prompt doesn't mention yet, add
    that to `SYSTEM_PROMPT`.
-4. If it returns text written by other people, add its name to `PRIVATE` or `PUBLIC` in `agent/guard.py`.
+4. If it returns text written by other people, add its name to `PRIVATE` or `PUBLIC` in `agent/guard.py`. The sets there answer four different questions, so read their comments.
 5. Put anything particular to one home in `settings.json`, with an empty entry in `settings.example.json` and a line in the README.
 6. Add a made-up version of the device to `voice/tests/fake_hue.py`, and tests to `voice/tests/test_tools.py`: the tool itself, and a
    sentence for the model.
@@ -94,6 +96,7 @@ Run the tests from `voice`:
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
 | `tests/test_admin.py` | No. With `--show` it serves the pages with made-up data on port 8092 |
+| `tests/test_tasks.py` | No. With `model` it tries ordinary sentences, and needs it |
 | `tests/test_research.py` | No. With `model` it finds its way on made-up websites, and needs it |
 | `tests/test_helper_voice.py` | No. With `model` it asks the voice assistant, and needs it |
 | `tests/test_helper.py` | No. With `model` it asks the model about a made-up log, and needs it |

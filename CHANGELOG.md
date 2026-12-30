@@ -5,6 +5,9 @@ What you would notice when using or setting up the assistant, newest first. The 
 
 ## 30 December 2026
 
+- **A task list (experimental):** say "I need to renew my passport", "the water bill is paid" or "what do I have to do this week?", or use the new Tasks page.
+  Each person with a voice profile has their own list. This is phase 1: later it should also keep the list up to date from email and the calendar.
+  See [Tasks](README.md#tasks), also for what is still to come.
 - **A setup assistant on the web page:** "Ask for help" at the bottom right opens a chat that explains what the assistant did, answers questions
   about setting it up, and prepares changes to settings, the voice and routines. You can type or talk. It saves nothing until you press Apply. See
   [The setup assistant](README.md#the-setup-assistant).

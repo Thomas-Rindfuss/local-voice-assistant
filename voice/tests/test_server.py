@@ -26,6 +26,7 @@ import uvicorn
 import fake_hue
 import home_agent
 import server
+import tasks
 import timers
 
 PORT = 8091
@@ -44,6 +45,7 @@ def clip(number):
 
 def start_server():
     home_agent.DATA = Path(tempfile.mkdtemp(prefix="page-test-"))
+    tasks.FOLDER = home_agent.DATA / "assistant"
     timers.FILE = home_agent.DATA / "timers.json"
     fake_hue.install()
     server.load_settings = lambda: []

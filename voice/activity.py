@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-from guard import PRIVATE
+from guard import HIDDEN
 
 log = logging.getLogger("voice.activity")
 
@@ -32,7 +32,7 @@ def _short(text: str, most: int) -> str:
 
 def reads_private(messages: list) -> bool:
     """Whether this conversation has something in it about email, the calendar or earlier conversations."""
-    return any(part.get("toolUse", {}).get("name") in PRIVATE for m in messages for part in m.get("content", []))
+    return any(part.get("toolUse", {}).get("name") in HIDDEN for m in messages for part in m.get("content", []))
 
 
 class Entry:
@@ -106,7 +106,7 @@ class Entry:
 
     def finished(self) -> dict:
         """What is kept of it."""
-        private, unknown = bool(self.names & PRIVATE) and not self.full, self.unknown and not self.full
+        private, unknown = bool(self.names & HIDDEN) and not self.full, self.unknown and not self.full
         if self.thought.strip():  # it was stopped while it was thinking
             self.steps.append({"kind": "model", "seconds": round(time.perf_counter() - self.step_began, 2),
                                "thinking": _short(self.thought.strip(), THOUGHT), "said": _short(self.wrote.strip(), RESULT)})
@@ -117,7 +117,7 @@ class Entry:
             "stopped": self.stopped, "private": private, "unknown": unknown, "full": self.full, "tools": sorted(self.names),
         }
         if self.full:  # what would have been left out. helper_voice.py doesn't tell it aloud
-            kept["sensitive"] = bool(self.names & PRIVATE) or self.unknown or self.private_before and self.by != "rule"
+            kept["sensitive"] = bool(self.names & HIDDEN) or self.unknown or self.private_before and self.by != "rule"
         if private:
             steps = [{k: v for k, v in s.items() if k in ("kind", "name", "seconds", "together")} for s in self.steps if s["kind"] != "note"]
             return {**kept, "trouble": bool(self.trouble) and "Something went wrong.", "steps": steps}

@@ -35,11 +35,13 @@ import guard
 import hue
 import lights as home_lights
 import places
+import tasks
 import timers
 import web_search as web
 from windows_crypt import protect
 
 TEMP = Path(tempfile.mkdtemp(prefix="tools-test-"))
+tasks.FOLDER = TEMP / "assistant"
 timers.FILE = TEMP / "timers.json"
 google.FOLDER, google.TOKEN_FILE = TEMP / "google", TEMP / "google" / "token.bin"
 web.KEY_FILE = TEMP / "tavily-key.txt"

@@ -23,6 +23,7 @@ import fans
 import hue
 import journal
 import kasa
+import task_tools
 import timers
 
 log = logging.getLogger("voice.quick")
@@ -663,6 +664,8 @@ class Quick:
                 return actions
             # "And the gym to 20 percent" needs no verb just after a change.
             short = short or bool(re.match(r"\s*(and|also)\b", text, re.I))
+        if task := task_tools.parse(text):
+            return [("task", task)]
         return self._checked(parse(text, self.names, last, short))
 
     def alone(self, text: str) -> list | None:
@@ -796,6 +799,8 @@ class Quick:
 
     def _other(self, action):
         what, now = action[0], time.time()
+        if what == "task":
+            return task_tools.run(action[1])
         if what == "timer":
             total, label = action[1:]
             given = {"seconds": total, "label": label}

@@ -38,11 +38,14 @@ import helper
 import home_settings
 import speech
 import places
+import task_tools
+import tasks
+import tasks_page
 import timers
 import weather
 import who
 from activity import Activity, Entry, reads_private
-from guard import PRIVATE, REMOVED
+from guard import HIDDEN, OUTSIDE, REMOVED, SECRET
 from helper_voice import ByVoice
 from history import History, key_of
 from looking import ROUTINE_WAIT_S, Asked, Looking
@@ -140,6 +143,7 @@ class Engines:
             params=thinking(home_settings.THINKING["timed_routines" if timed else "questions"]),
             extra_tools=tools,
             memory=memory,
+            change_tasks=not routine,
             looking=self.looking.tools() if self.looking else (),
         )
 
@@ -203,6 +207,20 @@ class Engines:
             guest[0].messages.clear()
         return agent
 
+    def use_tasks(self, person, page=False, routine=False):
+        """Whose task list the next request may use. A person's own only for their voice, and one for the home while nobody has a voice profile."""
+        known = {key_of(p) for p in (self.who.known if self.who else ())}
+        person = key_of(person or "")
+        if page and not person:  # the page doesn't know who is speaking
+            chosen = {key_of(google_tools.page_person() or ""), key_of(home_settings.PAGE_PERSON)} & known
+            person = next(iter(chosen or known)) if len(chosen or known) == 1 else ""
+        if not known or person in known:
+            task_tools.use(person if known else tasks.HOME)
+        else:
+            task_tools.use(None, "I don't know whose task list to use here. Please use the Tasks page, or ask an Echo." if page else
+                           "This routine belongs to nobody, and each person has their own task list. You can choose the person on the Routines page." if routine else
+                           "Each person has their own task list, and I'm not sure who is speaking. Please try again with a longer sentence.")
+
     def transcribe(self, audio):
         return asyncio.get_running_loop().run_in_executor(self.listen_pool, self.transcriber, audio)
 
@@ -240,6 +258,7 @@ class Engines:
         began, quick = time.perf_counter(), self.quick
         timers.here = place
         google_tools.asked_by(getattr(agent, "person", None), page=not place)
+        self.use_tasks(getattr(agent, "person", None), page=not place)
         if quick:
             quick.heard_by(place)
         if self.by_voice and not stop.is_set():
@@ -343,7 +362,7 @@ class Engines:
     @staticmethod
     def private_calls(used):
         """Leave a trace in the conversation that the reply is about something private, so that the activity log leaves out what follows."""
-        return [(name, {}, REMOVED) for name in sorted(used & PRIVATE)]
+        return [(name, {}, REMOVED) for name in sorted(used & HIDDEN)]
 
     @staticmethod
     def exchange(text, calls, reply):
@@ -410,6 +429,7 @@ class Engines:
         memory = f"person-{key_of(person)}" if person in known else None if known else "home"
         agent = await asyncio.to_thread(self.build, None, ROUTINE_PROMPT, (), memory, None, True, timed)
         # Only the account of the person it belongs to. Otherwise somebody could add a step that reads out the email of whoever starts it.
+        self.use_tasks(person, routine=True)
         if key_of(google_tools.reader() or "") != key_of(person or ""):
             google_tools.asked_by(None, routine=True)
         self.make_room()
@@ -434,6 +454,7 @@ class Engines:
                 timers.here = where if isinstance(where, str) and where != "all" else ""
                 if self.looking:
                     self.looking.asked = Asked(stop, None, routine.get("person"), where, page=by == "tried", wait=ROUTINE_WAIT_S)
+                self.use_tasks(routine.get("person"), routine=True)
                 google_tools.asked_by(routine.get("person"), routine=True)  # nobody else can make or change one of theirs
                 try:
                     async for event in self.run_routine(routine, stop, calls, used, True):
@@ -462,7 +483,7 @@ class Engines:
 
     def will_look(self, name, before):
         """Whether a slow tool will really look something up, so that a waiting line fits. before: the tools used already."""
-        return google_tools.connected() if name in PRIVATE else not before & PRIVATE  # as in guard.py
+        return google_tools.connected() if name in HIDDEN else not (before & SECRET and before & OUTSIDE)  # as in guard.py
 
     def replied(self, place):
         """This Echo has finished speaking. An unknown voice's time starts now."""
@@ -477,7 +498,7 @@ class Engines:
         """Add the exchange to the person's history. What it read out of email and the like isn't kept."""
         if past := getattr(agent, "past", None):
             try:
-                past.add(text, "(About email, the calendar or earlier conversations. Not kept.)" if used & PRIVATE else reply)
+                past.add(text, "(About email, the calendar or earlier conversations. Not kept.)" if used & HIDDEN else reply)
             except OSError:
                 log.exception("the history couldn't be saved")
 
@@ -841,6 +862,7 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.state.open_page = False
 app.include_router(helper.router)
+app.include_router(tasks_page.router)
 app.include_router(admin.router)
 app.middleware("http")(admin.only_our_page(lambda: ORIGINS))
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])

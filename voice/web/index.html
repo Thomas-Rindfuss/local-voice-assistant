@@ -12,6 +12,8 @@
 <svg hidden aria-hidden="true">
   <symbol id="i-talk" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><path d="m4 6.5 1.6 1.6L8.5 5M4 16.5l1.6 1.6 2.9-3.1M12 7h8M12 17h8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9"/></symbol>
   <symbol id="i-routines" viewBox="0 0 24 24"><path d="M4 7h9M4 12h6M4 17h5"/><circle cx="16.5" cy="15.5" r="4.5"/><path d="M16.5 13.2v2.5l1.6 1"/></symbol>
   <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14L17 12h4"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
@@ -37,6 +39,7 @@
   <div class="brand"><img src="icon.svg" alt="" width="32" height="32"><span>Local Voice Assistant</span></div>
   <nav aria-label="Pages">
     <a href="#talk"><svg><use href="#i-talk"/></svg><span>Talk</span></a>
+    <a href="#tasks"><svg><use href="#i-tasks"/></svg><span>Tasks</span></a>
     <a href="#routines"><svg><use href="#i-routines"/></svg><span>Routines</span></a>
     <a href="#activity"><svg><use href="#i-activity"/></svg><span>Activity</span></a>
     <a href="#settings"><svg><use href="#i-settings"/></svg><span>Settings</span></a>
@@ -76,6 +79,17 @@
     </div>
     <p class="credit">Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>. Places © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.</p>
   </footer>
+</section>
+
+<section id="view-tasks" class="view" hidden>
+  <header class="head"><div><h1>Tasks</h1><p>Things to do, and things you are waiting for. They don’t ring: for that, ask for a reminder.</p></div></header>
+  <form id="task-add" class="add-task"><input type="text" id="task-title" placeholder="Add a task" aria-label="New task" maxlength="80" autocomplete="off">
+    <input type="date" id="task-due" aria-label="Due"><button class="btn primary"><svg aria-hidden="true"><use href="#i-plus"/></svg>Add</button></form>
+  <div class="filters">
+    <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="task-find" placeholder="Search the tasks" aria-label="Search the tasks"></label>
+    <select id="task-who" aria-label="Whose tasks to show" hidden></select>
+  </div>
+  <div id="tasks" class="stack"></div>
 </section>
 
 <section id="view-routines" class="view" hidden>
@@ -129,6 +143,7 @@
 <div id="toasts" role="status" aria-live="polite"></div>
 
 <script src="talk.js"></script>
+<script src="tasks.js"></script>
 <script src="app.js"></script>
 <script src="helper.js"></script>
 </body>

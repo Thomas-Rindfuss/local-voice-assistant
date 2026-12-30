@@ -23,11 +23,13 @@ import google_tools
 import home_agent
 import home_settings
 import hue
+import tasks
 import timers
 import web_search
 
 TEMP = Path(tempfile.mkdtemp(prefix="admin-test-"))
 timers.FILE, home_agent.DATA, home_settings.FILE = TEMP / "timers.json", TEMP, TEMP / "settings.json"
+tasks.FOLDER = TEMP / "assistant"
 google_tools.FOLDER, google_tools.TOKEN_FILE = TEMP / "google", TEMP / "google" / "token.bin"
 web_search.KEY_FILE = TEMP / "tavily-key.txt"
 web_search.KEY_FILE.write_text("made-up-secret-key")
@@ -494,6 +496,12 @@ def made_up():
     """Something to look at."""
     connect("Alex")
     engines.who = SimpleNamespace(known={"Alex": 1, "Sam": 1})
+    day = lambda n: str(date.today() + timedelta(days=n))
+    for title, note, due, state, until in (("Water bill", "72 dollars", day(-1), "open", None), ("Call the electrician", "Ask about the outlet in the attic", day(0), "open", None), ("Book the ferry", "", day(12), "open", None),
+                                           ("Desk repair", "They promised it by Friday", day(2), "waiting", None), ("Renew the library card", "", None, "later", day(5)), ("Buy a birthday card", "", None, "open", None)):
+        tasks.add("alex", title, note, due, state, until=until)
+    tasks.change("alex", tasks.load("alex")[-1]["id"], "done")
+    tasks.add(tasks.HOME, "Order firewood")
     engines.routines.save({**NIGHT, "speak_on": "Attic"})
     engines.routines.save({"name": "Morning briefing", "description": "The weather, then what is on the calendar", "phrases": ["brief me"], "time": "07:30", "days": "weekdays", "speak_on": "Kitchen",
                            "person": "Alex", "steps": [{"say": "Good morning."}, {"ask": "What's the weather today, and is there anything on my calendar?"}, {"do": "turn on the gym lights"}]})

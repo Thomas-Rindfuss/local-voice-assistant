@@ -19,17 +19,23 @@ A check like that can miss something, so this lowers the risk and doesn't remove
 import google_tools
 from strands.hooks import AfterInvocationEvent, AfterToolCallEvent, BeforeInvocationEvent, BeforeToolCallEvent, HookProvider
 
+# Four separate questions about a tool. One that is in none of these is blocked after outside text, which is the safe side.
 PRIVATE = {"check_email", "read_email", "track_package", "get_calendar", "search_history"}  # past replies can repeat outside text
 PUBLIC = {"web_search", "find_places", "research", "setup_help"}  # setup_help: the log can hold words from emails and websites
-ALWAYS = PRIVATE | {"get_time", "get_weather", "set_timer", "list_timers"}
+OUTSIDE = PRIVATE | PUBLIC  # 1. its result was written by other people, so it is taken out when the request ends
+TASKS = {"add_task", "see_tasks", "change_task"}  # their results can name other tasks
+SECRET = PRIVATE | TASKS  # 2. its result mustn't end up in a web search that a website or an email asks for. What was said aloud stays, as with email
+ALWAYS = PRIVATE | {"get_time", "get_weather", "set_timer", "list_timers", "see_tasks"}  # 3. still allowed after outside text
+HIDDEN = PRIVATE  # 4. left out of the activity log and the history. Tasks aren't yet, because only what someone asked for is on the list
 REMOVED = "(Removed after that request. If the user asks about any of it, use the tool again to look it up. Don't say you don't have it.)"
+LOOK_AGAIN = "(It was done or shown then. The task list can have changed since: look again with see_tasks.)"
 KEPT = "(The text was removed after that request. "
 
 
 class OutsideTextGuard(HookProvider):
     def __init__(self, suspicious=None):
         """suspicious: gives the numbers of the texts that try to give orders. Without it, no note is kept."""
-        self.read, self.suspicious = set(), suspicious
+        self.read, self.seen, self.suspicious = set(), set(), suspicious  # read: outside text. seen: secrets
 
     def register_hooks(self, registry, **kwargs):
         registry.add_callback(BeforeInvocationEvent, self.fresh)
@@ -56,27 +62,35 @@ class OutsideTextGuard(HookProvider):
 
     def fresh(self, event):
         self.read.clear()
+        self.seen.clear()
         google_tools.learning(True)
-        outside = set()
+        outside, listed = set(), set()
         for message in event.agent.messages:
             if any("reasoningContent" in part for part in message["content"]):
                 message["content"] = [p for p in message["content"] if "reasoningContent" not in p] or [{"text": "(No answer.)"}]
             for part in message["content"]:
-                if (use := part.get("toolUse")) and use["name"] in PRIVATE | PUBLIC:
+                if (use := part.get("toolUse")) and use["name"] in OUTSIDE:
                     outside.add(use["toolUseId"])
+                elif use and use["name"] in TASKS:
+                    listed.add(use["toolUseId"])
+                elif (result := part.get("toolResult")) and result["toolUseId"] in listed:
+                    result["content"] = [{"text": LOOK_AGAIN}]
                 elif (result := part.get("toolResult")) and result["toolUseId"] in outside \
                         and not (result["content"] and result["content"][0].get("text", "").startswith(KEPT)):
                     result["content"] = [{"text": REMOVED}]
 
     def after(self, event):
-        if event.tool_use["name"] in PRIVATE | PUBLIC:
-            self.read.add(event.tool_use["name"])
+        name = event.tool_use["name"]
+        if name in OUTSIDE:
+            self.read.add(name)
+        if name in SECRET:
+            self.seen.add(name)
 
     def before(self, event):
         if not self.read:
             return
         google_tools.learning(False)
-        name, private = event.tool_use["name"], self.read & PRIVATE
+        name, private = event.tool_use["name"], self.seen
         allowed = name in ALWAYS or (name in PUBLIC and not private)
         if name == "get_weather" and private and (event.tool_use.get("input") or {}).get("place"):
             allowed = False  # the place name goes to the weather service

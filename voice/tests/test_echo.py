@@ -39,6 +39,7 @@ import soxr
 
 import fake_hue
 import home_agent
+import tasks
 import timers
 from echo import EchoLink
 from server import Engines
@@ -275,6 +276,7 @@ class BrokenAgent:
 
 async def setup(follow_up=0):
     home_agent.DATA = Path(tempfile.mkdtemp(prefix="echo-test-"))
+    tasks.FOLDER = home_agent.DATA / "assistant"
     timers.FILE = home_agent.DATA / "timers.json"
     fake_hue.install()
     tools = []

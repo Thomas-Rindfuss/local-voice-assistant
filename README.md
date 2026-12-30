@@ -19,6 +19,7 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
 - **A web page to manage it:** edit routines, change settings, pick a voice, and see why it did what it did. See [The web page](#the-web-page).
 - **A setup assistant, on that page and on every Echo:** ask it why something happened, how something works, or to change a setting. See [The setup assistant](#the-setup-assistant).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
+- **A task list for each person (experimental):** "add milk to my task list", "the water bill is paid", "what do I have to do this week?" See [Tasks](#tasks).
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
 - **Looking things up properly:** it opens web pages and follows their links, and if that takes long it tells you the answer later. See [Looking things up](#looking-things-up).
 - Read-only Gmail and Google Calendar.
@@ -49,6 +50,7 @@ follows your light or dark theme.
 | Page | What you can do there |
 |---|---|
 | **Talk** | Speak or type to the assistant with this PC's microphone and speakers |
+| **Tasks** | See, add, finish, postpone and change [tasks](#tasks), for each person, and see what happened to each |
 | **Routines** | See, add, change, try, switch off and delete [routines](#routines), and see when each last ran |
 | **Activity** | See why it did something: what it heard, whether the rules or the model answered, its thinking, each tool with its result, and the time each step took |
 | **Settings** | Choose the [voice it speaks with](#choosing-a-voice), how long it thinks, the clock, your town and more. Changes work without a restart |
@@ -252,6 +254,7 @@ may do this several times for one request.
 | Lights and plugs | Philips Hue bridge, Kasa devices | No |
 | Ceiling fans | Tuya-based fans | No, after connecting once |
 | Timers, reminders, time | A file on your PC | No |
+| The task list | An encrypted file on your PC | No |
 | Weather | Open-Meteo | Yes |
 | Local business lookup: what is nearby and when it is open. Also looks up your address, if you ask it to in Settings | OpenStreetMap | Yes |
 | Web search | Tavily | Yes |
@@ -261,7 +264,7 @@ may do this several times for one request.
 
 - **The guard** (`agent/guard.py`) is there because emails and web pages are written by strangers and could contain
   instructions meant for the model. Once the model has read an email, the calendar, web results or local business results,
-  it can't control devices, set reminders or save memories for the rest of that request. The text is then removed from the
+  it can't control devices, set reminders, change your tasks or save memories for the rest of that request. The text is then removed from the
   conversation, so "turn on the lights" works again in your next request.
 - **The check for hidden orders** (`agent/screen.py`) decides what may be remembered of an email or the calendar. Once the
   answer is given, the model gets the text again in a separate request, without tools or your conversation, and looks for text that tries to steer
@@ -290,6 +293,7 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | `research.py` | Let the model find its way through several pages, one small step at a time | `web_search.py`, `web_pages.py` |
 | `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
 | `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
+| `tasks.py`, `task_tools.py` | Keep a list that a voice and a page can both change | `timers.py`, `history.py`, `windows_crypt.py` |
 | `timers.py` | Keep a list that survives a restart | `home_settings.py` |
 | `screen.py` | Ask the model a yes-or-no kind of question in a separate request, with an answer in a fixed form | Nothing |
 | `google_tools.py`, `connect_google.py` | Sign in to Google and read email and calendars | `timers.py`, `windows_crypt.py` |
@@ -330,6 +334,42 @@ Timers don't wait for you to say something. `voice/alerts.py` checks twice a sec
 talk over you, then plays a chime and says what is due, on the Dot or else on the open web page.
 With several Echos, a timer rings on the one where you set it, and a reminder is said on all of them.
 A timer is said three times and a reminder twice, with 3 seconds in between, unless you say the wake word or press the Dot's button first.
+
+### Tasks
+
+A task is something to do, or something you are waiting for. It doesn't ring. For "remind me at five", it sets a [reminder](#speaking-first-timers-and-reminders) instead.
+
+| You could say | What happens |
+|---|---|
+| "I need to renew my passport" | It goes on your list |
+| "Keep track of the roof repair. They promised it by Friday" | It is listed under "Waiting for someone else", due Friday |
+| "The water bill is paid" | That task is finished |
+| "Ask me about the electrician again on Friday" | It is hidden, and is back on the list on Friday |
+| "Forget about the desk repair" | It is dropped |
+| "What do I have to do this week?" | It tells you what is due, the first one first |
+
+"Add milk to my task list" and "What's on my task list?" are understood by the rules, so they also work without the language model.
+Code finds the task you mean and works out the date. If two tasks fit, a word only sounds alike, or a day isn't clear, nothing is changed until it knows which you mean.
+It always says which task it changed, and "put it back" undoes a mistake.
+
+The **Tasks page** shows the same list. Click the circle to finish a task, or the task itself to change it and see what happened to it.
+
+**Whose list:** with [voice profiles](#voice-profiles), each person has their own, and it opens only for their voice. If it can't tell who is speaking, it says so and opens none.
+That keeps the lists apart, but it is no lock between people in the same home: recognising voices is [experimental](#voice-profiles), and the Tasks page shows every list.
+Without voice profiles there is one list for everyone. If somebody makes a voice profile later, the Tasks page offers to move that list to them.
+
+The lists are in `agent/data/assistant`, encrypted for your Windows account, with a copy from before the day's first change. Finished tasks are deleted after 90 days.
+What you say about tasks is also in your saved conversation and the [activity log](#the-activity-log), which aren't encrypted.
+
+**This is phase 1, and it is experimental.** The list only knows what you tell it. It is the groundwork for an assistant that keeps up with things by itself. Still to do:
+
+| Next | What it adds |
+|---|---|
+| Following a task over time | Each task knows how things stand and what became known when, and keeps options you looked up, so "what's happening with the roof repair?" needs no new search |
+| Phase 2: email and calendar | A few times a day it looks at what is new, adds or updates tasks, and tells you when you ask "what's new?" or in a morning routine. Off until you switch it on. Email can't switch devices |
+| Later | Noticing plans you mention in conversation, and keeping its memory tidy |
+
+These are plans, not promises.
 
 ### Thinking before it answers
 
@@ -771,7 +811,7 @@ The [web page](#the-web-page) opens only on the PC that runs the assistant. Othe
 goes for the model server, unless you start it with `start-server.ps1 -Network`, which lets other devices that have the
 key use it.
 
-The Hue key, the fans' keys and the Google sign-in are encrypted for your Windows account. `api-key.txt`, `tavily-key.txt`,
+The Hue key, the fans' keys, the task lists and the Google sign-in are encrypted for your Windows account. `api-key.txt`, `tavily-key.txt`,
 the file you download from Google and the saved conversations in `agent/data/` are not encrypted.
 
 `agent/data/quick.jsonl` is a log of recent requests: the time, whether the rules or the model answered, and how long it
@@ -789,6 +829,7 @@ From `voice`, with the environment's Python. They use made-up devices, so nothin
 tests/test_tts.py            run first: makes the spoken clips the others use
 tests/test_quick.py          the rules
 tests/test_tools.py          the tools; add "model" to test the model's choices
+tests/test_tasks.py          the task list and its page; add "model" to try ordinary sentences
 tests/test_live.py           pronunciation
 tests/test_times.py          clock times written out for the voice
 tests/test_who.py            voice profiles and the history, without sound
@@ -802,7 +843,7 @@ tests/test_helper_voice.py   the setup assistant on the Echos; add "model" to tr
 tests/test_server.py         talking on the web page
 ```
 
-`test_tools.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `test_echo.py` and `test_server.py` need the model server running.
+`test_tools.py model`, `test_tasks.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `test_echo.py` and `test_server.py` need the model server running.
 
 ## About this project
 
