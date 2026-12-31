@@ -156,7 +156,7 @@ input:is([type=checkbox], [type=radio], [type=range]) { accent-color: var(--acce
 
 /* ---- tasks ---- */
 .add-task { display: flex; gap: 10px; margin-bottom: 12px; }
-.add-task input[type=text] { flex: 1; min-width: 0; }
+.add-task input:is([type=text], [type=url]) { flex: 1; min-width: 0; }
 .field input[type=date], .add-task input[type=date] { width: auto; }
 .count { margin-left: 8px; font-weight: 500; font-size: 13px; color: var(--dim); }
 .tasks { list-style: none; margin: 0; padding: 0; }
@@ -175,7 +175,22 @@ input:is([type=checkbox], [type=radio], [type=range]) { accent-color: var(--acce
 details.closed > summary { cursor: pointer; font-weight: 600; padding: 8px 4px; margin-bottom: 4px; }
 .happened { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 10px; }
 .happened li { display: grid; padding-left: 14px; border-left: 2px solid var(--line-strong); overflow-wrap: anywhere; }
-@media (max-width: 520px) { .add-task { flex-wrap: wrap; } .add-task input[type=text] { flex-basis: 100%; } .add-task input[type=date] { flex: 1; }
+.happened li.fact { border-left-color: var(--accent); } .happened li:not(.fact) > span:first-child { color: var(--dim); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } .pair input { width: 100%; }
+.finds ol { margin: 4px 0 0; padding: 0; list-style: none; counter-reset: find; display: grid; gap: 8px; }
+.finds li { counter-increment: find; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 4px 10px; align-items: center; padding: 10px 8px 10px 12px; border: 1px solid var(--line); border-radius: var(--r); }
+.finds li::before { content: counter(find); color: var(--dim); font-weight: 600; }
+.finds .btn.on { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.finds li.chosen { border-color: var(--accent); }
+.finds li > div { display: grid; gap: 1px; overflow-wrap: anywhere; } .finds a { font-weight: 550; justify-self: start; }
+.kept { display: grid; gap: 8px; margin: 4px 0 8px; } .kept:empty { display: none; }
+.kept details { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; overflow-wrap: anywhere; } .kept summary { cursor: pointer; } .kept summary b { font-weight: 550; } .kept summary span { display: block; padding-left: 16px; }
+.kept details p, .kept details ul { margin: 10px 0 0; font-size: inherit; } .kept details p:not(.dim) { color: inherit; } .kept details p.lead { white-space: pre-wrap; } .kept ul { padding-left: 18px; display: grid; gap: 6px; } .kept .tags { margin-top: 12px; }
+.kept ~ .btn { justify-self: start; align-self: flex-start; width: auto; }
+.note-form { display: grid; gap: 8px; margin-top: 4px; } .note-form[hidden] { display: none; }
+.add-find { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; } .add-find input { flex: 1 1 150px; min-width: 0; width: auto; }
+@media (max-width: 520px) { .pair { grid-template-columns: 1fr; } .finds li { grid-template-columns: auto minmax(0, 1fr) auto; } .finds li > div { grid-column: 2 / -1; } .finds li > .btn { grid-column: 2; justify-self: start; } }
+@media (max-width: 520px) { .add-task { flex-wrap: wrap; } .add-task input:is([type=text], [type=url]) { flex-basis: 100%; } .add-task input[type=date] { flex: 1; }
   .tasks li { grid-template-columns: auto minmax(0, 1fr); padding-bottom: 0; } .tasks .when { grid-column: 2; padding-bottom: 12px; } .tasks .when:empty { display: none; } .tasks li:has(.when > *) .row-main { padding-bottom: 6px; min-height: 40px; } }
 
 /* ---- routines ---- */

@@ -501,6 +501,18 @@ def made_up():
                                            ("Desk repair", "They promised it by Friday", day(2), "waiting", None), ("Renew the library card", "", None, "later", day(5)), ("Buy a birthday card", "", None, "open", None)):
         tasks.add("alex", title, note, due, state, until=until)
     tasks.change("alex", tasks.load("alex")[-1]["id"], "done")
+    chair = tasks.add("alex", "Desk chair", "Two shops have one in stock", day(9), "waiting", expected="delivery")["id"]
+    tasks.keep("alex", chair, "Where can I buy a desk chair for less than 250 dollars?", [
+        {"what": "Oak desk chair at Northwind", "detail": "199 dollars, in stock, delivery in a week", "link": "https://www.northwind.example/chairs/oak"},
+        {"what": "Mesh chair at Hill & Co", "detail": "229 dollars, can be picked up today", "link": "https://hillco.example/mesh"}],
+        {"title": "Desk chairs for less than 250 dollars", "answer": "Two shops have one that fits. The oak chair at Northwind is the cheapest, at 199 dollars.", "known": True, "missing": "How long the guarantee of the mesh chair is.",
+         "points": [{"text": "The oak chair at Northwind costs 199 dollars and is delivered within a week.", "link": "https://www.northwind.example/chairs/oak"},
+                    {"text": "The mesh chair at Hill & Co costs 229 dollars and can be picked up on the same day.", "link": "https://hillco.example/mesh"}],
+         "links": ["https://www.northwind.example/chairs/oak", "https://hillco.example/mesh"]})
+    tasks.change("alex", chair, "write", title="Measurements", text="The desk is 29 inches high.\nThe chair has to fit under 26 inches.", by="page")
+    tasks.change("alex", chair, "choose", find=1)
+    tasks.change("alex", chair, "edit", note="Ordered, 199 dollars", numbers="4471-B", done_when="it has arrived")
+    engines.looking = SimpleNamespace(jobs=[], step_aside=lambda: None, look_for_page=lambda who, task, question: "")
     tasks.add(tasks.HOME, "Order firewood")
     engines.routines.save({**NIGHT, "speak_on": "Attic"})
     engines.routines.save({"name": "Morning briefing", "description": "The weather, then what is on the calendar", "phrases": ["brief me"], "time": "07:30", "days": "weekdays", "speak_on": "Kitchen",

@@ -46,7 +46,7 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `agent/lights.py` | The light tools, over `hue.py` and `kasa.py` |
 | `agent/fans.py` | Tuya ceiling fans. `connect_fans.py` gets their keys |
 | `agent/timers.py`, `voice/alerts.py` | Timers and reminders, and saying them aloud |
-| `agent/tasks.py`, `agent/task_tools.py`, `voice/tasks_page.py`, `voice/web/tasks.js` | The task list. Every change goes through `tasks.py`, under one lock. `Engines.use_tasks()` decides whose list, never the model. Before emails may feed it, `see_tasks` must count as outside text |
+| `agent/tasks.py`, `agent/task_tools.py`, `voice/tasks_page.py`, `voice/web/tasks.js` | The task list. Every change goes through `tasks.py`, under one lock. `Engines.use_tasks()` decides whose list, never the model. Words from websites in a task are marked `outside`; `see_tasks` gives them only with `options=True` or `report`, and the result then counts as outside text (`FROM_OUTSIDE` in `guard.py`). Before emails may feed it, `see_tasks` must count as outside text |
 | `agent/weather.py`, `places.py`, `web_search.py`, `google_tools.py` | Weather, local businesses, web search, read-only Gmail and Calendar |
 | `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
 | `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |

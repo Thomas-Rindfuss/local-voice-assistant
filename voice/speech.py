@@ -229,6 +229,7 @@ WAITING = {
     "web_search": "Let me look that up.",
     "find_places": "Let me look that up.",
     "research": "Let me look into that.",
+    "look_up_for_task": "Let me look into that.",
     "setup_help": "Let me check that.",
 }
 

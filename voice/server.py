@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import struct
 import sys
 import threading
@@ -45,7 +46,7 @@ import timers
 import weather
 import who
 from activity import Activity, Entry, reads_private
-from guard import HIDDEN, OUTSIDE, REMOVED, SECRET
+from guard import HIDDEN, LOOK_UP, OUTSIDE, REMOVED, SECRET
 from helper_voice import ByVoice
 from history import History, key_of
 from looking import ROUTINE_WAIT_S, Asked, Looking
@@ -144,7 +145,7 @@ class Engines:
             extra_tools=tools,
             memory=memory,
             change_tasks=not routine,
-            looking=self.looking.tools() if self.looking else (),
+            looking=self.looking.tools(for_tasks=not routine) if self.looking else (),
         )
 
     def apply_settings(self):
@@ -302,6 +303,8 @@ class Engines:
             if quick:
                 quick.used_by_model(list(calls.values()), reply)
                 quick.note(text, "model", [c[0] for c in calls.values()], time.perf_counter() - began)
+                if not stop.is_set() and self.may_review(text, {c[0] for c in calls.values()}):
+                    quick.missed(text, list(calls.values()), time.perf_counter() - began, self.entry.private_before)
             self.keep(agent, text, reply, {c[0] for c in calls.values()})
             return
         if stop.is_set():
@@ -318,6 +321,13 @@ class Engines:
         quick.note(text, "rule", [c[0] for c in calls], time.perf_counter() - began)
         await self.remember(agent, messages)
         self.keep(agent, text, reply, {c[0] for c in calls})
+
+    def may_review(self, text, used) -> bool:
+        """Whether a request can go in the list for improving the rules: nothing about email or the calendar, and nobody we don't know.
+        Only for someone who works on the rules: "log_for_rules" in settings.json, which is off."""
+        entry = self.entry
+        return bool(home_settings.LOG_FOR_RULES and entry and not entry.unknown and not used & HIDDEN and (used or not entry.private_before)
+                    and not re.search(r"\b(e-?mails?|inbox|calendar|appointments?|packages?)\b", text, re.I))
 
     async def remember(self, agent, messages):
         """Add an exchange that the model had no part in to its conversation."""
@@ -483,6 +493,8 @@ class Engines:
 
     def will_look(self, name, before):
         """Whether a slow tool will really look something up, so that a waiting line fits. before: the tools used already."""
+        if name == LOOK_UP:
+            return not before & OUTSIDE
         return google_tools.connected() if name in HIDDEN else not (before & SECRET and before & OUTSIDE)  # as in guard.py
 
     def replied(self, place):

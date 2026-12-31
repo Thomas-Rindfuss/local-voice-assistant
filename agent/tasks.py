@@ -9,10 +9,23 @@ Saved in data/assistant/<person>/tasks.bin, encrypted for this Windows user. A t
     done      it worked out
     dropped   they don't want to hear about it any more
 
+A task also knows how things stand, so that nobody has to find it out again:
+
+    now       where it stands, in a sentence. A new one takes its place, and the old one stays in the history
+    due       the next date, and in expected what should happen then, such as "delivery"
+    history   what was done with the task, and what became known (fact), with when and from where
+    finds     what was looked up or saved for it: options, links, prices. One can be chosen
+    artifacts what is worth opening again: a report of a lookup, or a note of your own. Later also emails. An unknown kind still has a title
+    numbers   order, booking or case numbers. Later they also tell which task an email belongs to
+    done_when when it is finished, such as "it has arrived"
+
+What a lookup found was written by strangers. Those parts say so (outside), and whoever reads them has to be careful: see guard.py.
+
 rev goes up with every save. The page sends back the one it showed, so that it can't undo a newer change without noticing.
 """
 
 import calendar
+import copy
 import json
 import logging
 import os
@@ -21,6 +34,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import timers
 from windows_crypt import protect, unprotect
@@ -28,7 +42,10 @@ from windows_crypt import protect, unprotect
 FOLDER = Path(__file__).resolve().parent / "data" / "assistant"
 HOME = "_home"  # everybody's list, while nobody has a voice profile. No person's key can start with _
 STATES, ACTIVE, CLOSED = ("open", "waiting", "later", "done", "dropped"), ("open", "waiting"), ("done", "dropped")
-MOST_OPEN, TITLE, NOTE, STEPS = 300, 80, 400, 60
+MOST_OPEN, TITLE, NOTE, STEPS = 300, 80, 400, 100
+MOST_ARTIFACTS, TEXT, MOST_POINTS = 12, 1500, 8
+MOST_FINDS, FIND, DETAIL, SHORT, MOST_NUMBERS = 20, 80, 200, 80, 10
+NEW = {"expected": "", "done_when": "", "finds": [], "numbers": [], "artifacts": []}  # what tasks from before these were added don't have
 FORGET_DAYS = 90  # closed tasks are deleted after this long
 SAID = {"open": "Open again", "waiting": "Waiting for someone else", "done": "Done", "dropped": "Dropped"}
 log = logging.getLogger("voice.tasks")
@@ -87,7 +104,7 @@ def _read(file: Path) -> list[dict]:
         found = json.loads(unprotect(_again(file.read_bytes)))
         if not isinstance(found, list) or not all(isinstance(t, dict) and t["state"] in STATES and t["id"] and t["title"] for t in found):
             raise ValueError("it isn't a list of tasks")
-        return found
+        return [{**copy.deepcopy(NEW), **t} for t in found]
     except (OSError, ValueError, KeyError) as e:
         log.error("%s can't be read: %s", file, type(e).__name__)
         raise Unreadable from None
@@ -139,9 +156,12 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def _note(task: dict, by: str, what: str) -> None:
-    task["history"] = [*task["history"], {"at": _now(), "by": by, "what": what}][-STEPS:]
-    task["rev"] += 1
+def _note(task: dict, by: str, what: str, **more) -> None:
+    """more: fact=True for something that became known, outside=True if a stranger wrote it."""
+    history = [*task["history"], {"at": _now(), "by": by, "what": what, **more}]
+    while len(history) > STEPS:  # facts are kept longest
+        history.pop(next((i for i, e in enumerate(history) if not e.get("fact")), 0))
+    task["history"] = history
 
 
 def load(who: str, today: date | None = None) -> list[dict]:
@@ -156,6 +176,7 @@ def load(who: str, today: date | None = None) -> list[dict]:
             if t["state"] == "later" and (t.get("look_again") or "") <= str(today):
                 t.update(state=t.get("before_later") or "open", before_later=None, look_again=None)
                 t["news"] += 1
+                t["rev"] += 1
                 _note(t, "clock", "Back on its day")
                 changed = True
         if changed or len(kept) < len(items):
@@ -216,12 +237,40 @@ def _until(value, today: date | None = None) -> str:
     return day
 
 
-def add(who: str, title: str, note="", due=None, state="open", by="voice", until=None) -> dict:
+def _numbers(value) -> list[str]:
+    """Order numbers and the like, from "4471-B, 1002" or a list."""
+    if value is not None and not isinstance(value, (str, list)):
+        raise Refused("That should be text.")
+    found = [_text(n, 40).strip(" .#") for n in (re.split(r"[,;\n]", value) if isinstance(value, str) else value or [])]
+    if any(n and not re.search(r"\d", n) for n in found):
+        raise Refused("A number needs at least one digit.")
+    once = {}
+    for n in found:
+        once.setdefault(n.lower(), n)
+    return [n for n in once.values() if n][-MOST_NUMBERS:]  # the newest, if there are too many
+
+
+def _link(value) -> str:
+    value = _text(value, 2000)
+    if not value:
+        return ""
+    try:
+        parts = urlsplit(value)
+        if parts.scheme in ("http", "https") and parts.hostname and not parts.username and not re.search(r"[\s\\]", value):
+            return value
+    except ValueError:
+        pass
+    raise Refused("That isn't a web address. It should start with https://")
+
+
+def add(who: str, title: str, note="", due=None, state="open", by="voice", until=None, expected="") -> dict:
     if state not in (*ACTIVE, "later"):
         raise Refused("A new task can be open, waiting or for later.")
     task = {"id": 0, "title": _title(title), "kind": "to do", "state": state, "before_later": "open" if state == "later" else None, "now": _text(note, NOTE),
             "due": _day(due), "look_again": _until(until) if state == "later" else None, "closed": None, "from": [{"type": by, "date": _now()[:10]}],
-            "history": [{"at": _now(), "by": by, "what": "Added"}], "rev": 1, "news": 0, "told": None}
+            "history": [{"at": _now(), "by": by, "what": "Added"}], "rev": 1, "news": 0, "told": None, **copy.deepcopy(NEW), "expected": _text(expected, SHORT)}
+    if task["now"]:
+        _note(task, by, task["now"], fact=True)
     with _lock:
         items = load(who)
         if sum(t["state"] not in CLOSED for t in items) >= MOST_OPEN:
@@ -232,7 +281,9 @@ def add(who: str, title: str, note="", due=None, state="open", by="voice", until
 
 
 def change(who: str, number: int, action: str, by="voice", rev: int | None = None, **given) -> dict:
-    """action: done, dropped, open, waiting, later (until), edit (title, note, due, state, until) or delete. Doing the same thing twice does no harm.
+    """action: done, dropped, open, waiting, later (until), edit (title, note, due, expected, done_when, numbers, state, until), delete,
+    find (text, detail, link), choose (find: its id, or None), unfind (find),
+    write (title, text, link, and artifact for a note that is there already) or remove (artifact). edit also takes choose and keep_note. Doing the same thing twice does no harm.
     rev: the one that the change is based on. None if it was looked up just now."""
     with _lock:
         items = load(who)
@@ -242,7 +293,12 @@ def change(who: str, number: int, action: str, by="voice", rev: int | None = Non
         if action == "delete":
             _save(who, [t for t in items if t is not task])
             return task
-        what = []
+        if action in ("find", "choose", "unfind", "write", "remove"):
+            if (_artifacts if action in ("write", "remove") else _finds)(task, action, by, given):
+                task["rev"] += 1
+                _save(who, items)
+            return task
+        what, fact, picked = [], "", False
         if action == "edit":
             new = {"title": _title(given["title"])} if "title" in given else {}
             new |= {"now": _text(given["note"], NOTE)} if "note" in given else {}
@@ -250,10 +306,29 @@ def change(who: str, number: int, action: str, by="voice", rev: int | None = Non
             if "title" in new and new["title"] != task["title"]:
                 what.append(f"Renamed, was “{task['title']}”")
             if "now" in new and new["now"] != task["now"]:
-                what.append("New note")
+                fact = new["now"]
+                if task["now"] and not any(e["what"] == task["now"] for e in task["history"]):  # written before the history kept these
+                    _note(task, by, task["now"], fact=True)
+                if not fact:
+                    what.append("Note taken off")
             if "due" in new and new["due"] != task["due"]:
                 what.append(f"Due {new['due']}" if new["due"] else "No date any more")
+            new |= {"expected": _text(given["expected"], SHORT)} if "expected" in given else {}
+            if "due" in new and not new["due"]:
+                new["expected"] = ""  # it says what the date is for
+            if new.get("expected", task["expected"]) != task["expected"] and new["expected"]:
+                what.append(f"Expected: {new['expected']}")
+            if "done_when" in given and (words := _text(given["done_when"], SHORT)) != task["done_when"]:
+                new["done_when"] = words
+                what.append(f"Finished when: {words}" if words else "No longer says when it is finished")
+            if "numbers" in given and (found := _numbers(given["numbers"])) != task["numbers"]:
+                new["numbers"] = found
+                what.append(f"Number {', '.join(found)}" if found else "Numbers taken off")
             action = given.get("state") or task["state"]
+            picked = "choose" in given and _finds(task, "choose", by, {"find": given["choose"]})
+            picked = "keep_note" in given and _artifacts(task, "write", by, {"text": given["keep_note"]}) or picked
+            if action == "later" == task["state"] and "until" not in given and new.get("due") and new["due"] != task["due"] and new["due"] < task["look_again"]:
+                action = task["before_later"] or "open"  # it would be hidden on the day that counts
         else:
             new = {}
         if action not in STATES:
@@ -267,11 +342,155 @@ def change(who: str, number: int, action: str, by="voice", rev: int | None = Non
         elif action != task["state"]:
             what.append(SAID[action])
             new |= {"look_again": None, "before_later": None, "closed": _now() if action in CLOSED else None}
-        if what:
-            task.update(new, state=action)
-            _note(task, by, ". ".join(what))
+        if what or fact or picked or any(task[k] != v for k, v in new.items()):
+            task.update(new, state=action, rev=task["rev"] + 1)
+            if fact:
+                _note(task, by, fact, fact=True)
+            if what:
+                _note(task, by, ". ".join(what))
             _save(who, items)
         return task
+
+
+def _finds(task: dict, action: str, by: str, given: dict) -> bool:
+    """Change what is saved with a task. Returns whether anything changed."""
+    finds = task["finds"]
+    if action == "find":
+        what, link = _text(given.get("text"), FIND), _link(given.get("link"))
+        if not what:
+            raise Refused("Say what it is.")
+        if any((f["what"].lower(), f["link"]) == (what.lower(), link) for f in finds):
+            return False
+        if len(finds) >= MOST_FINDS:
+            raise Refused(f"{MOST_FINDS} things are saved with this task already. Take some off first.")
+        finds.append({"id": max((f["id"] for f in finds), default=0) + 1, "what": what, "detail": _text(given.get("detail"), DETAIL), "link": link, "site": (urlsplit(link).hostname or "").removeprefix("www."),
+                      "at": _now()[:10], "by": by, "outside": False, "chosen": False, "report": None})
+        _note(task, by, f"Saved: {what}")
+        return True
+    wanted = next((f for f in finds if f["id"] == given.get("find")), None)
+    if not wanted and (action == "unfind" or given.get("find") is not None):
+        raise Refused("That isn't saved with the task any more.")
+    if action == "unfind":
+        finds.remove(wanted)
+        _note(task, by, f"Taken off: {wanted['what']}", outside=wanted["outside"])
+        return True
+    if next((f for f in finds if f["chosen"]), None) is wanted:
+        return False
+    for f in finds:
+        f["chosen"] = f is wanted
+    _note(task, by, f"Chosen: {wanted['what']}" if wanted else "Nothing is chosen any more", fact=True, choice=True, outside=bool(wanted) and wanted["outside"])
+    return True
+
+
+def _artifacts(task: dict, action: str, by: str, given: dict) -> bool:
+    """Write or remove one. Returns whether anything changed."""
+    old = next((a for a in task["artifacts"] if a["id"] == given.get("artifact")), None)
+    if not old and (action == "remove" or given.get("artifact") is not None):
+        raise Refused("That isn't there any more.")
+    if action == "remove":
+        _drop(task, old)
+        _note(task, by, f"{old['kind'].capitalize()} deleted: {old['title']}", outside=old["outside"])
+        return True
+    if old and old["kind"] != "note":
+        raise Refused("Only your own notes can be changed.")
+    text, link = _lines(given.get("text"), TEXT), _link(given.get("link"))
+    title = _text(given.get("title"), TITLE) or _text(text.split("\n")[0], 60)
+    if not title:
+        raise Refused("Write something first.")
+    new = {"title": title, "text": text, "link": link}
+    if old:
+        if all(old[k] == v for k, v in new.items()):
+            return False
+        old.update(new, at=_now())
+        _note(task, by, f"Note changed: {title}")
+        return True
+    if any(a["kind"] == "note" and all(a[k] == v for k, v in new.items()) for a in task["artifacts"]):
+        return False
+    if not _place(task):
+        raise Refused(f"{MOST_ARTIFACTS} notes are kept with this task already. Delete one first.")
+    _add_artifact(task, {"kind": "note", "by": by, "outside": False, **new})
+    _note(task, by, f"Note: {title}")
+    return True
+
+
+def _lines(value, most: int) -> str:
+    """Like _text(), but the lines stay lines."""
+    if not isinstance(value, str):
+        return _text(value, most)
+    return "\n".join(_text(line, most) for line in value.strip().splitlines())[:most].strip()
+
+
+def _drop(task: dict, artifact: dict) -> None:
+    task["artifacts"].remove(artifact)
+    for f in task["finds"]:
+        if f.get("report") == artifact["id"]:
+            f["report"] = None
+
+
+def _place(task: dict) -> bool:
+    """Make room for one more: the oldest report goes, and never what someone wrote."""
+    if len(task["artifacts"]) < MOST_ARTIFACTS:
+        return True
+    oldest = next((a for a in task["artifacts"] if a["kind"] == "report"), None)
+    if oldest:
+        _drop(task, oldest)
+        _note(task, "clock", f"The oldest report made room: {oldest['title']}", outside=True)
+    return bool(oldest)
+
+
+def _add_artifact(task: dict, artifact: dict) -> int:
+    task["last_artifact"] = max([task.get("last_artifact", 0), *(a["id"] for a in task["artifacts"])]) + 1  # never the number of one that was deleted
+    task["artifacts"].append({"id": task["last_artifact"], "at": _now(), **artifact})
+    return task["last_artifact"]
+
+
+def _safe(link) -> str:
+    try:
+        return _link(link)
+    except Refused:
+        return ""
+
+
+def keep(who: str, number: int, question: str, found: list[dict], report: dict | None = None, trouble="") -> tuple[int, bool]:
+    """Save what a lookup found with its task, also if the list was given to somebody else meanwhile. found: the options, each with what, detail, link. report: title, answer, known, points (text, link), missing, links.
+    It only adds, and can't change how the task stands. Returns how many options are new, and whether the report is kept."""
+    with _lock:
+        for who in [who, *(f.parent.name for f in FOLDER.glob("*/tasks.bin") if f.parent.name != who)]:  # an id is used only once in the home
+            try:
+                items = load(who)
+            except Unreadable:
+                continue
+            if task := next((t for t in items if t["id"] == number), None):
+                break
+        else:
+            raise Changed(None)
+        number = None
+        if report and _place(task):
+            number = _add_artifact(task, {
+                "kind": "report", "by": "lookup", "outside": True, "title": _text(report["title"], TITLE) or _text(question, TITLE), "question": _text(question, 300), "text": _text(report["answer"], TEXT),
+                "known": bool(report["known"]), "points": [{"text": _text(p["text"], NOTE), "link": _safe(p["link"])} for p in report["points"]][:MOST_POINTS], "missing": _text(report["missing"], NOTE),
+                "links": [link for link in map(_safe, report["links"]) if link][:MOST_POINTS]})
+        there, new = {(f["what"].lower(), f["link"]) for f in task["finds"]}, []
+        full, left = bool(report) and not number, 0
+        for f in found:
+            what, link = _text(f.get("what"), FIND), _safe(f.get("link"))
+            if what and (what.lower(), link) not in there:
+                if len(task["finds"]) + len(new) >= MOST_FINDS:  # the oldest that a lookup saved goes, but never the chosen one or their own
+                    if not (oldest := next((x for x in task["finds"] if x["by"] == "lookup" and not x["chosen"]), None)):
+                        full = True
+                        break
+                    task["finds"].remove(oldest)
+                    left += 1
+                there.add((what.lower(), link))
+                new.append({"id": max((x["id"] for x in [*task["finds"], *new]), default=0) + 1, "what": what, "detail": _text(f.get("detail"), DETAIL), "link": link,
+                            "site": (urlsplit(link).hostname or "").removeprefix("www."), "at": _now()[:10], "by": "lookup", "outside": True, "chosen": False, "report": number})
+        task["finds"] += new
+        task["rev"] += 1
+        kept = " and ".join(w for w in ("a report" if number else "", f"{len(new)} {'option' if len(new) == 1 else 'options'}" if new else "") if w)
+        _note(task, "lookup", f"Looked up: “{_text(question, 160)}”: {trouble or (kept + ' saved' if kept else 'there was no room to save it' if full else 'nothing new found')}"
+              + (f". {left} older {'option' if left == 1 else 'options'} made room" if left else "") + (". There was no room for more" if full and kept else ""), fact=bool(kept))
+        _save(who, items)
+        return len(new), number is not None
 
 
 def move(who: str, to: str) -> int:
@@ -382,7 +601,8 @@ def due_words(task: dict, today: date | None = None) -> str:
     if not task.get("due"):
         return ""
     today, day = today or date.today(), date.fromisoformat(task["due"])
-    return f"{'was due' if day < today else 'due'} {'yesterday' if (today - day).days == 1 else timers.day_name(day, today)}"
+    word = "expected" if task.get("expected") or task["state"] == "waiting" else "due"
+    return " ".join(w for w in (task.get("expected"), "was" if day < today else "", word, "yesterday" if (today - day).days == 1 else timers.day_name(day, today)) if w)
 
 
 def describe(task: dict, today: date | None = None) -> str:
@@ -391,3 +611,40 @@ def describe(task: dict, today: date | None = None) -> str:
              "later": f"hidden until {timers.day_name(date.fromisoformat(task['look_again']), today)}" if task.get("look_again") else "for later"}.get(task["state"], "")
     parts = [task["title"], state, "" if task["state"] in CLOSED else due_words(task, today)]
     return ", ".join(p for p in parts if p) + (f": {task['now'].rstrip('.')}" if task["now"] else "")
+
+
+def in_full(task: dict, today: date | None = None, options=False) -> tuple[str, bool]:
+    """Everything a task knows, in plain sentences, and whether a stranger wrote some of it.
+    Without options, what strangers wrote is only counted, so that the task can still be changed afterwards."""
+    today, out, outside = today or date.today(), [describe(task, today)], False
+    if task["state"] == "waiting" and task["due"] and task["due"] < str(today) and not any(e.get("fact") and not e.get("choice") and e["by"] != "lookup" and e["at"][:10] > task["due"] for e in task["history"]):
+        out.append("That day has passed, and nothing newer is known")
+    if task["done_when"] and task["state"] not in CLOSED:
+        out.append(f"Finished when {task['done_when'].rstrip('.')}")
+    if task["numbers"]:
+        out.append(f"Number: {', '.join(task['numbers'])}")
+    facts = [e for e in task["history"] if e.get("fact") and not e.get("choice")][-6:]  # what is chosen is told below
+    if facts:
+        outside |= any(e.get("outside") for e in facts)
+        out.append("What became known: " + "; ".join(f"{timers.day_name(date.fromisoformat(e['at'][:10]), today)}: {e['what'].rstrip('.') if options or not e.get('outside') else 'they chose one of the saved options'}" for e in facts))
+        outside = outside and options
+    if task["finds"] and not options:
+        chosen = next((i for i, f in enumerate(task["finds"], 1) if f["chosen"]), 0)
+        out.append(f"{len(task['finds'])} {'option is' if len(task['finds']) == 1 else 'options are'} saved with it" + (f", and number {chosen} is chosen" if chosen else "") + " (options=True tells what they are)")
+    elif task["finds"]:
+        outside |= any(f["outside"] for f in task["finds"])
+        out.append("Saved with it: " + "; ".join(f"{i}. {f['what']}" + (f", {f['detail'].rstrip('.')}" if f["detail"] else "") + (f", from {f['site']}" if f["site"] else "") + (" (chosen)" if f["chosen"] else "")
+                                               for i, f in enumerate(task["finds"], 1)))
+    if task["artifacts"]:
+        out.append("Kept with it: " + "; ".join(f"{a['kind']} of {timers.day_name(date.fromisoformat(a['at'][:10]), today)}, " + (a["title"] if options or not a["outside"] else f"“{a['question']}”" if a.get("question") else "from outside")
+                                              for a in task["artifacts"]) + " (report=... tells what one says)")
+        outside |= options and any(a["outside"] for a in task["artifacts"])
+    return ". ".join(out) + ".", outside
+
+
+def in_report(artifact: dict, today: date | None = None) -> str:
+    """All that one report or note says."""
+    parts = [f"{artifact['kind'].capitalize()} of {timers.day_name(date.fromisoformat(artifact['at'][:10]), today or date.today())}: {artifact['title']}", artifact.get("text", ""),
+             *(p["text"] + (f" ({(urlsplit(p['link']).hostname or '').removeprefix('www.')})" if p["link"] else "") for p in artifact.get("points", [])),
+             "This isn't a full answer" if artifact["kind"] == "report" and not artifact.get("known") else "", f"Not found: {artifact['missing']}" if artifact.get("missing") else ""]
+    return ". ".join(p.rstrip(". ") for p in parts if p) + "."

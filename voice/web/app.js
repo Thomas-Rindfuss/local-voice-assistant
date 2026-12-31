@@ -80,7 +80,7 @@ function go() {
   if (before !== view) $("main").scrollTop = 0;
   VIEWS[view]?.();
   if (view === "status") refresher = setInterval(() => !document.hidden && showStatus(), 5000);
-  if (view === "tasks") refresher = setInterval(() => !document.hidden && !$("editor").open && !$("ask").open && showTasks(true), 4000);
+  if (view === "tasks") refresher = setInterval(() => !document.hidden && (!$("editor").open || taskOpen) && !$("ask").open && showTasks(true), 4000);
   if (view === "activity") refresher = setInterval(() => !document.hidden && newActivity(), 4000);
 }
 addEventListener("hashchange", go);

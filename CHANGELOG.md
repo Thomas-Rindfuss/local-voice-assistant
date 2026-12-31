@@ -5,6 +5,10 @@ What you would notice when using or setting up the assistant, newest first. The 
 
 ## 30 December 2026
 
+- **Tasks remember how things stand (experimental):** say "I ordered the desk chair, it comes on January 8", and later ask "what's happening with the chair?" Each task
+  can keep where it stands, the next date, order numbers, a history, your own notes, and options with prices and links. "Find me some places to buy a desk chair" looks on the web and saves a
+  report with its sources, and the options, with the task that fits or a new one. See [Tasks](README.md#tasks).
+- **"The milk is done"** finishes a task at once, without the language model.
 - **A task list (experimental):** say "I need to renew my passport", "the water bill is paid" or "what do I have to do this week?", or use the new Tasks page.
   Each person with a voice profile has their own list. This is phase 1: later it should also keep the list up to date from email and the calendar.
   See [Tasks](README.md#tasks), also for what is still to come.

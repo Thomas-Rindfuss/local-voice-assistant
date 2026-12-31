@@ -198,9 +198,9 @@ def ears():
     report("not somebody else's", not any(f"sam {w}" in text for w in ("plain", "answer", "query", "result")) and "somebody else" in text, text)
     report("searching doesn't give it away", "somebody else" not in told("Alex", words="sam plain")[0] and "private" not in told("Alex", words="secret")[0], told("Alex", words="sam plain")[0])
     Hearing = helper_voice.Hearing
-    sams = {**ENTRY(5, "sam", "model", 2, person="Sam", said="x", tools=["check_email"]), "routine": "Sam's plan", "voice": "Sam 0.6"}
+    sams = {**ENTRY(5, "sam", "model", 2, person="Sam", said="x", tools=["check_email"]), "routine": "Sam's plan", "voice": "sounds like Sam"}
     text = helper.in_full(Hearing("Alex", False, True).entry(sams))
-    report("nor which routine and tools", not any(w in text for w in ("plan", "check_email", "0.6", "Sam")), text)
+    report("nor which routine and tools", not any(w in text for w in ("plan", "check_email", "sounds like", "Sam")), text)
     page = {**ENTRY(5, "What did Sam ask?", "model", 2, person=None, said="Sam asked for a lawyer", tools=["setup_help"]), "sensitive": False}
     report("nor what the page told about it", all("lawyer" not in helper.in_full(Hearing(p, False, True).entry(page)) for p in ("Alex", None)) and "lawyer" in helper.in_full(Hearing(None, True, True).entry(page)))
     today = at.parent / f"{time.strftime('%Y-%m-%d')}.jsonl"

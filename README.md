@@ -347,12 +347,31 @@ A task is something to do, or something you are waiting for. It doesn't ring. Fo
 | "Ask me about the electrician again on Friday" | It is hidden, and is back on the list on Friday |
 | "Forget about the desk repair" | It is dropped |
 | "What do I have to do this week?" | It tells you what is due, the first one first |
+| "I ordered the desk chair, it comes on January 8" | The task now says that it was ordered, that you are waiting for it, and that the delivery is expected on January 8 |
+| "What's happening with the chair?" | How it stands, what is expected when, and what became known before |
+| "Find me some places to buy a desk chair" | It looks on the web, and saves a report and the options, with prices and links. If a task on your list fits, they go there. If none does, it starts a new one and says so |
+| "What did we find for the chair?", then "Let's go with the second one" | It reads the options, and marks the one you chose |
+| "What did the report say about the guarantee?" | It reads that report |
+| "Keep a note with the chair task that the desk is 29 inches high" | The note is kept with the task |
 
-"Add milk to my task list" and "What's on my task list?" are understood by the rules, so they also work without the language model.
+"Add milk to my task list", "What's on my task list?" and "The milk is done" are understood by the rules, so they are answered at once and also work without the language model.
+A rule finishes a task only if exactly one open task fits. Otherwise the model decides, or asks.
 Code finds the task you mean and works out the date. If two tasks fit, a word only sounds alike, or a day isn't clear, nothing is changed until it knows which you mean.
 It always says which task it changed, and "put it back" undoes a mistake.
 
-The **Tasks page** shows the same list. Click the circle to finish a task, or the task itself to change it and see what happened to it.
+**Following one thing over time:** a task remembers how things stand, so nobody has to find it out again. It works for anything that takes a while, such as an order, a repair or a form for school. Each task can hold:
+
+- where it stands now, in a sentence. When that changes, the old sentence stays in the history
+- the next date, and what should happen then. If the day passes without news, it says so when you ask
+- order or case numbers, and when the task is finished
+- options to choose from, such as shops or offers, with prices and links. You can choose one
+- a report of each lookup: the answer, the main points with the page each is from, and what couldn't be found. Looking again makes a new report, so you can compare them
+- your own notes, such as measurements or a phone number
+- a history of what became known, when, and whether that came from you or from the web
+
+Looking something up never buys or orders anything, and prices can be out of date: check them on the shop's page. What a website says can't change your tasks. It is only saved with the task that was picked before the first page was read. If it isn't clear which task fits, it asks. A plain question, such as what the latest version of something is, is only answered, and so is anything you ask it not to save. A task keeps up to 20 options and 12 reports and notes. When there is no more room, the oldest report and the oldest options from a lookup go, never a note, an option you added or the one you chose.
+
+The **Tasks page** shows the same list. Click the circle to finish a task, or the task itself to see and change all of this, or to have something looked up for it.
 
 **Whose list:** with [voice profiles](#voice-profiles), each person has their own, and it opens only for their voice. If it can't tell who is speaking, it says so and opens none.
 That keeps the lists apart, but it is no lock between people in the same home: recognising voices is [experimental](#voice-profiles), and the Tasks page shows every list.
@@ -365,8 +384,7 @@ What you say about tasks is also in your saved conversation and the [activity lo
 
 | Next | What it adds |
 |---|---|
-| Following a task over time | Each task knows how things stand and what became known when, and keeps options you looked up, so "what's happening with the roof repair?" needs no new search |
-| Phase 2: email and calendar | A few times a day it looks at what is new, adds or updates tasks, and tells you when you ask "what's new?" or in a morning routine. Off until you switch it on. Email can't switch devices |
+| Phase 2: email and calendar | A few times a day it looks at what is new, adds tasks or adds what is new to them, and tells you when you ask "what's new?" or in a morning routine. Off until you switch it on. Email can't switch devices |
 | Later | Noticing plans you mention in conversation, and keeping its memory tidy |
 
 These are plans, not promises.
@@ -725,6 +743,7 @@ The Settings page can change most of these, and [an Echo](#asking-an-echo) a few
 | `speaking_voice` | The [voice it speaks with](#choosing-a-voice). Choose it on the Settings page, which also downloads it. `alba` if you leave it out |
 | `activity_days` | How many days the [activity log](#the-activity-log) is kept, from 0 to 90. 0 keeps nothing. 7 if you leave it out |
 | `activity_full_details` | `true` also logs what is private, to find out what went wrong. `false` if you leave it out |
+| `log_for_rules` | For developers: `true` lists the requests that no rule understood, to improve the rules. See [below](#privacy). `false` if you leave it out |
 | `research_minutes` | How long it may go on [looking something up](#looking-things-up) in the background, from 1 to 30 minutes. 5 if you leave it out |
 | `thinking` | How long the model [thinks first](#thinking-before-it-answers): `none`, `low`, `medium` or `high`. `questions` is for when you ask something, `timed_routines` for routines at a set time |
 | `voices` | How [voice profiles](#voice-profiles) behave. See below |
@@ -816,6 +835,10 @@ the file you download from Google and the saved conversations in `agent/data/` a
 
 `agent/data/quick.jsonl` is a log of recent requests: the time, whether the rules or the model answered, and how long it
 took. It keeps your words only for requests that seem to be about devices or timers. It is there to help improve the rules, and you can delete it.
+
+`agent/data/for-rules.jsonl` only exists if a developer sets `"log_for_rules": true` in `settings.json`. It lists each request that no rule understood: your words, which
+tools the model used with what, and how long it took. That shows which sentences are worth a rule. Requests about email or the calendar and those of
+an unknown voice are left out, but it is plain text and isn't deleted by itself, so leave it off for normal use.
 
 `agent/data/activity` has the [activity log](#the-activity-log): what was asked and how it was answered, for 7 days. It isn't encrypted. It
 leaves out what is private, unless you switch on full details. The [setup assistant](#the-setup-assistant) can read it, with the model on your

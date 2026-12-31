@@ -1,16 +1,18 @@
-"""The task list by voice: the tools for the model, and the two sentences that need no model.
+"""The task list by voice: the tools for the model, and the few sentences that need no model.
 
 Code finds the task from the user's own words, as with device names, and works out the date. Whose list it is, is decided by the voice server
 before each request (see use()), never by the model.
 """
 
 import re
+import threading
 from datetime import date, timedelta
 from difflib import SequenceMatcher
 
 from strands import tool
 
 import tasks
+from guard import FROM_OUTSIDE
 from history import _words
 
 MOST_SAID = 12  # tasks in one answer
@@ -96,7 +98,7 @@ def _one(who: str, which: str, closed: bool) -> dict:
 
 
 @tool
-def add_task(title: str, due: str = "", note: str = "", waiting: bool = False) -> str:
+def add_task(title: str, due: str = "", note: str = "", waiting: bool = False, expected: str = "") -> str:
     """Put something on the user's task list: something to do, to buy, to keep track of, or that they are waiting for.
     Use it when no time of day is given. A task doesn't ring: for "remind me at five" use set_reminder. One call for each separate thing.
 
@@ -105,6 +107,7 @@ def add_task(title: str, due: str = "", note: str = "", waiting: bool = False) -
         due: The day it should be done or is expected, in the user's own words, e.g. "Friday", "in two weeks" or "January 9". Empty if they gave none.
         note: Anything else they said about it, such as an amount or a time of day
         waiting: True if somebody else has to do something, such as a delivery, a repair or an answer
+        expected: Only if something happens on that day: what, in one to three words, such as "delivery" or "visit"
     """
     def work():
         who, day = _whose(), _date(due, "it is for") if due.strip() else None
@@ -113,24 +116,28 @@ def add_task(title: str, due: str = "", note: str = "", waiting: bool = False) -
         if same:
             old = same["now"]
             new = {**({"due": day} if day else {}), **({"note": f"{old.rstrip('.')}. {note}" if old else note} if note.strip() and note.strip().lower() not in old.lower() else {}),
-                   **({"state": "waiting"} if waiting and same["state"] == "open" else {})}
+                   **({"state": "waiting"} if waiting and same["state"] == "open" else {}),
+                   **({"expected": expected} if day and expected.strip() else {})}
             if not new:
                 return f"It is already on the list: {tasks.describe(same)}."
             return f"It was already on the list, and is updated: {tasks.describe(tasks.change(who, same['id'], 'edit', **new))}."
-        return f"Added to the task list: {tasks.describe(tasks.add(who, title, note, day, 'waiting' if waiting else 'open'))}."
+        return f"Added to the task list: {tasks.describe(tasks.add(who, title, note, day, 'waiting' if waiting else 'open', expected=expected if day else ''))}."
 
     return _safely(work)
 
 
 @tool
-def see_tasks(about: str = "", days: int = 0, closed: bool = False) -> str:
-    """Look at the user's task list: what they have to do, what they are waiting for, and how one of those stands.
+def see_tasks(about: str = "", days: int = 0, closed: bool = False, options: bool = False, report: str = "") -> str:
+    """Look at the user's task list: what they have to do, what they are waiting for, and how one of those stands: what became known,
+    order numbers, what was looked up and saved for it. For "what's happening with the chair?" look here first, before email.
     Look again each time they ask, because the list can change in between.
 
     Args:
         about: Words for one task or subject, e.g. "desk repair". Leave empty for the whole list.
         days: Only what is due within this many days, today included: 1 for today, 7 for this week. 0 for everything.
         closed: True for what was finished or dropped lately
+        options: True with about, if they ask what was found, saved or chosen for that task, or where to buy it. After that you can only note which one they choose
+        report: With about, to hear what a report or note says that is kept with that task: words for it, e.g. "steel frame", or "last"
     """
     def work():
         items = tasks.load(_whose())
@@ -138,8 +145,14 @@ def see_tasks(about: str = "", days: int = 0, closed: bool = False) -> str:
             found, sure = find(items, about)
             if not found:
                 return "There is nothing about that on the list."
-            return ("" if sure else "Nothing fits exactly. The nearest: ") + ". ".join(
-                tasks.describe(t) + ". " + "; ".join(f"{h['at'][:10]}: {h['what']}" for h in t["history"][-4:]) for t in found[:5]) + "."
+            going = [t for t in found if t["state"] not in tasks.CLOSED] or found  # not last month's water bill, if there is a new one
+            if len(going) > 3 or not sure:
+                return ("" if sure else "Nothing fits exactly. The nearest: ") + "; ".join(tasks.describe(t) for t in going[:5]) + "."
+            if report.strip():
+                said = [_report(t, report) for t in going if t["artifacts"] or len(going) == 1]
+                return ("\n".join(words for words, _ in said)[:6000] + (f" {FROM_OUTSIDE}" if any(outside for _, outside in said) else "")) if said else "Nothing is kept with those tasks."
+            told = [tasks.in_full(t, options=options) for t in going]
+            return " ".join(words for words, _ in told) + (f" {FROM_OUTSIDE}" if any(outside for _, outside in told) else "")
         if closed:
             done = sorted((t for t in items if t["state"] in tasks.CLOSED), key=lambda t: t["closed"] or "", reverse=True)[:MOST_SAID]
             return "Closed lately: " + "; ".join(tasks.describe(t) for t in done) + "." if done else "Nothing was finished or dropped lately."
@@ -149,17 +162,142 @@ def see_tasks(about: str = "", days: int = 0, closed: bool = False) -> str:
 
 
 @tool
+def update_task(which: str, now: str = "", day: str = "", expected: str = "", waiting: bool = False, number: str = "", choice: str = "", keep_note: str = "") -> str:
+    """Write down what is new about a task on the user's list that isn't finished yet, so that it knows how things stand: it was ordered,
+    somebody promised something, an offer came in, there is an order number, or they decided on one of the saved options.
+    Code finds the task from the words. Only for what the user just told you. For something that isn't on the list yet, use add_task.
+
+    Args:
+        which: The task, in the user's words or by its title, e.g. "the desk chair"
+        now: How things stand now, in one short sentence without the date, such as "Ordered, 72 dollars". It takes the place of the last one, which stays in the history
+        day: The next day that matters, in the user's own words, such as "January 8". "none" takes it off
+        expected: What should happen on that day, in one to three words, such as "delivery" or "visit"
+        waiting: True if it is somebody else's turn now, such as after ordering
+        number: An order, booking or case number
+        choice: The saved option they decided on: its number in the list, such as "2", or its name
+        keep_note: Something of their own to keep with the task that isn't how it stands, such as measurements or a phone number
+    """
+    def work():
+        who, given = _whose(), {}
+        if now.strip():
+            given["note"] = now
+        if day.strip():
+            given["due"] = None if day.strip().lower() in ("none", "no date", "no day") else _coming(_date(day, "it is expected"))
+        if expected.strip() and given.get("due", True):
+            given["expected"] = expected
+        task = _one(who, which, closed=False)
+        if task["state"] in tasks.CLOSED:
+            return f"Nothing changed: {task['title']} is closed. Ask whether to put it back first."
+        if "expected" in given and not (given.get("due") or task["due"]):
+            del given["expected"]  # it belongs to a day
+        if number.strip():
+            given["numbers"] = [*task["numbers"], number]
+        if waiting and task["state"] != "waiting":
+            given["state"] = "waiting"
+        elif task["state"] == "later" and given.get("due"):
+            given["state"] = task["before_later"] or "open"  # it goes on, so it isn't hidden any more
+        option = _option(task, choice) if choice.strip() else None
+        if option:
+            given["choose"] = option["id"]
+        if keep_note.strip():
+            given["keep_note"] = keep_note  # with the rest, so that all of it is saved or nothing
+        if not given:
+            raise tasks.Refused("say what is new.")
+        was, new = task["rev"], task
+        if given:
+            new = tasks.change(who, task["id"], "edit", **given)
+        chosen = f" Chosen: {option['what']}." + (f" {FROM_OUTSIDE}" if option["outside"] else "") if option else ""
+        return f"{'Done' if new['rev'] > was else 'It was like that already'}: {tasks.describe(new)}.{chosen}"
+
+    return _safely(work)
+
+
+def _report(task: dict, words: str) -> tuple[str, bool]:
+    """What the report or note says that is meant, and whether a stranger wrote it."""
+    kept, wanted = task["artifacts"], _words(words) - SMALL - {"report", "note", "last", "latest", "research"}
+    if not kept:
+        return f"No report or note is kept with {task['title']}.", False
+    fits = {a["id"]: len(wanted & _words(" ".join([a["title"], a.get("question", ""), a.get("text", ""), *(p["text"] for p in a.get("points", []))]))) for a in kept}
+    best = max(fits.values())
+    found = [a for a in kept if best and fits[a["id"]] == best][-1:] or (kept[-1:] if not wanted or len(kept) == 1 else [])
+    if not found:
+        return tasks.in_full(task)  # which there are
+    return tasks.in_report(found[0]), found[0]["outside"]
+
+
+def _option(task: dict, choice: str) -> dict:
+    """The saved option that is meant: "2", "the second one" or "the one from Northwind"."""
+    finds, words = task["finds"], choice.lower().strip(" .")
+    if not finds:
+        raise tasks.Refused("nothing is saved with that task yet, so there is nothing to choose from.")
+    plain = re.sub(r"^(?:the |option |number |no\. ?|#)+|(?: one| option)$", "", words).strip()
+    number = int(plain) if plain.isdigit() else tasks.ORDINALS.get(plain) or tasks.NUMBERS.get(plain) or (len(finds) if plain == "last" else 0)
+    if number:
+        if 0 < number <= len(finds):
+            return finds[number - 1]
+    else:
+        wanted = _words(plain) - SMALL
+        fit = [f for f in finds if wanted and wanted <= _words(f"{f['what']} {f['site']} {f['site'].split('.')[0]}")]
+        if len(fit) == 1:
+            return fit[0]
+    raise tasks.Refused("it isn't clear which saved option they mean. Ask. They are: " + "; ".join(f"{i}. {f['what']}" for i, f in enumerate(finds, 1)) + "."
+                        + (f" {FROM_OUTSIDE}" if any(f["outside"] for f in finds) else ""))
+
+
+_CHOOSING = set("buy get find order choose pick look new good best cheap cheapest research compare place places shop shops store stores option options price prices review reviews".split())
+_ASKING = set("where can could who what which how much many should would will under over than less more near any some there are be does have has i'm im need want hire".split())
+_picking = threading.Lock()  # the model can ask for two lookups at once
+
+
+def can_keep() -> None:
+    """Raises Refused if there is no list for whoever asks, or it can't be read."""
+    tasks.load(_whose())
+
+
+def _stem(word: str) -> str:
+    """Batteries and battery, shelves and shelf, boxes and box. _words took the last s off already."""
+    return re.sub(r"(?<=[xhs])e$", "", re.sub(r"[vf]e$", "f", re.sub(r"ie$", "y", word))).rstrip("s") if len(word) > 3 else word
+
+
+def _about(words: str) -> set[str]:
+    return {_stem(w) for w in _words(words) - SMALL - _CHOOSING}
+
+
+def for_lookup(which: str, title: str = "", question: str = "", start_new: bool = False) -> tuple[str, dict]:
+    """The list and the task that something is looked up for: the one that is about the same thing, or a new one, which has "new" in it.
+    If others are only a little like it, such as "Buy a desk" for a desk chair, the model says which. All of it before anything from the web is read."""
+    with _picking:
+        who = _whose()
+        going = [t for t in tasks.load(who) if t["state"] not in tasks.CLOSED]
+        said = which.strip(" .").lower()
+        found = [t for t in going if said in (t["title"].lower(), _name(t).lower())]
+        for wanted in (_about(which), _about(title)):
+            found = found or [t for t in going if wanted and _about(t["title"]) == wanted]  # "Buy a desk lamp" is "Get a lamp for the desk"
+        if found and len({_name(t).lower() for t in found}) == 1:
+            return who, found[-1]
+        if not start_new:
+            wanted = _about(f"{which} {title} {question}") - _ASKING
+            near = found or sorted((t for t in going if _about(t["title"]) & wanted), key=lambda t: -len(_about(t["title"]) & wanted))
+            if near:
+                raise tasks.Refused("first choose where to keep it. On the list are: " + "; ".join(_name(t) for t in near[:6]) + ". If one of these is for the same thing or the same job, use this tool again "
+                                    "now, with its whole title as which. If none is, use it again now with start_new=True. Only ask the user if two of them fit equally well.")
+        return who, {**tasks.add(who, title if title.strip() else which), "new": True}
+
+
+@tool
 def change_task(which: str, action: str, day: str = "", title: str = "", note: str = "") -> str:
-    """Change a task that is on the user's list. Code finds it from the words, so don't look it up first.
+    """Finish, drop, postpone or put back a task on the user's list, or change its title or day. Code finds it from the words, so don't look it up first.
+    For news about a task that goes on, such as "I ordered it", use update_task.
+    If they say they did what the title says, such as "I called the plumber" for "Call the plumber", it is done: don't ask.
 
     Args:
         which: The task, in the user's words or by its title, e.g. "the water bill". Never a guess: if they say "that one", use the title of the one just talked about
         action: "done" when it is finished, paid or has arrived; "drop" when they don't want it on the list any more; "later" only when they don't want to hear of it until a day, as in "ask me about it again on Friday";
-            "waiting" when somebody else has to act now; "reopen" to put it back;
+            "reopen" to put it back;
             "edit" to change the day it is due, as in "move it to Monday", or its title or note
-        day: With "later" the day it should come back, with "edit" or "waiting" the day it is due or promised, in the user's own words. "none" takes the day off.
+        day: With "later" the day it should come back, with "edit" the day it is due, in the user's own words. "none" takes the day off.
         title: Only with "edit", a new title
-        note: Something to write with it, such as "they promised it by Friday". It takes the place of the old note.
+        note: How things stand now, if they said so
     """
     def work():
         who, wanted = _whose(), action.strip().lower()
@@ -205,11 +343,20 @@ def listing(items: list[dict], days: int = 0) -> str:
     return " ".join([f"You have {count} task{'s' * (count > 1)}{' due' if days else ''}.", *out, *([f"And {count - MOST_SAID} more."] if count > MOST_SAID else [])])
 
 
-# ---- two sentences without the model ----
+# ---- a few sentences without the model ----
 
 _LIST = r"(?:(?:my |our |the )?(?:to[- ]?do|task)s? list|(?:my|our) (?:tasks|to[- ]?do'?s))"
 _ADD = re.compile(rf"(?:please )?(?:add|put) (?P<what>.{{3,80}}?) (?:to|on|onto|in) {_LIST}(?: please)?", re.I)
 _SEE = re.compile(rf"(?:please )?(?:(?:what(?:'s| is| are|s)|read(?: me)?|show me|tell me|list)(?: (?:on|in))? {_LIST}|do i have any (?:tasks|to[- ]?dos))(?: please)?", re.I)
+# Not "finished": "the milk is finished" means that there is none left
+_DONE = re.compile(r"(?:ok(?:ay)?,? |please )?(?:(?P<a>.{2,80}?)(?:'s| is| are| has been| have been)(?: all| now| already)? (?P<how>done|paid|taken care of)(?: now| already)?|"
+                   r"(?:mark|check|tick|cross) (?:off )?(?P<b>.{2,80}?)(?:(?: is)?(?: as)? (?P<so>done|finished|completed?|paid)| (?P<off>off))(?: (?:on|from|off)? ?" + _LIST + r")?)(?: please)?", re.I)
+_VERBS = {"get", "buy", "pay", "clean", "wash", "fix", "renew", "order", "do"}  # "the milk" is "Get milk", but "the bill" isn't "Dispute the bill", and "the car is done" isn't "Pick up the car"
+_COOKED = set("coffee tea pasta pizza rice cake bread toast eggs chicken turkey roast steak soup sauce potatoes dinner lunch breakfast food cookies muffins laundry dishes salmon fish shrimp ribs meat beef pork ham bacon lamb sausage sausages "
+              "burgers hotdogs lasagna casserole pie beans corn vegetables noodles waffles pancakes".split())  # done in the kitchen, maybe
+_FETCHED = set("milk oat almond yogurt butter cheese cream juice soda beer wine fruit apples bananas oranges lemons berries lettuce tomatoes onions garlic sugar flour salt pepper oil vinegar cereal snacks chips paper towels "
+               "tissues soap shampoo toothpaste detergent diapers groceries vitamins medicine stamps flowers gift present".split())  # "The milk is done" is bought. "The battery is done" could be empty
+_MACHINES = set("dryer washer washing machine dishwasher oven stove microwave grill kettle printer vacuum robot computer update".split())  # they finish by themselves
 # A date, a time, a second thing or a reference to something said before is for the model
 _MORE = re.compile(r"[\d,;]|\b(?:and|then|by|due|until|on|in|at|before|after|today|tonight|tomorrow|next|weeks?|weekend|months?|years?|\w*day|morning|noon|afternoon|evening|night|hours?|minutes?|"
                    r"it|that|this|them|these|those|something|(?:a |an |the |my )?(?:new |another |other )?(?:tasks?|items?|things?|notes?|comments?)|" + "|".join([*tasks.MONTHS, *(m[:3] for m in tasks.MONTHS), "sept",
@@ -217,13 +364,36 @@ _MORE = re.compile(r"[\d,;]|\b(?:and|then|by|due|until|on|in|at|before|after|tod
 
 
 def parse(text: str) -> tuple | None:
-    """("add", title) or ("see",), or None to leave it to the model."""
+    """("add", title), ("done", title) or ("see",), or None to leave it to the model."""
+    asked = "?" in text
     text = " ".join(text.replace("’", "'").split()).strip(" .!?,")
     if _SEE.fullmatch(text):
         return ("see",)
     if (m := _ADD.fullmatch(text)) and not _MORE.search(m["what"]):
         return "add", m["what"]
+    if (m := _DONE.fullmatch(text)) and not asked and not (m["off"] and (text.lower().lstrip().startswith("mark") or m["b"].endswith((" is", " are")))) and (title := _finished(m["a"] or m["b"], m["how"] or m["so"] or "")):
+        return "done", title
     return None
+
+
+def _finished(words: str, how="") -> str | None:
+    """The title of the one open task that this must be. If there is any doubt, the model decides."""
+    wanted = _words(words) - SMALL
+    if not wanted or not _asked["list"]:
+        return None
+    try:
+        items = [t for t in tasks.load(_asked["list"]) if t["state"] not in tasks.CLOSED]
+    except tasks.Refused:
+        return None
+    fit = [t for t in items if wanted <= _words(t["title"])]  # every word, exactly. "Not", "if" and "I think" are in no title either
+    if len(fit) != 1:
+        return None
+    left = _words(fit[0]["title"]) - SMALL - wanted
+    if not left <= _VERBS or left & {"get", "buy", "order"} and (wanted & _words(" ".join(_COOKED)) or not wanted & _words(" ".join(_FETCHED))) or left and wanted & _words(" ".join(_MACHINES)):
+        return None
+    if "pay" not in left | wanted if how.lower() == "paid" else "pay" in left:  # "paid" is for something to pay, and "the taxes are done" isn't paid
+        return None
+    return fit[0]["title"]
 
 
 def run(action: tuple) -> tuple[str, dict, str, str]:
@@ -233,11 +403,14 @@ def run(action: tuple) -> tuple[str, dict, str, str]:
     if action[0] == "see":
         result = see_tasks()
         return "see_tasks", {}, result, result.removeprefix("Nothing changed: ")
+    if action[0] == "done":
+        result = change_task(which=action[1], action="done")
+        return "change_task", {"which": action[1], "action": "done"}, result, f"{action[1]} is marked done." if result.startswith("Done") else result.removeprefix("Nothing changed: ")
     result = add_task(title=action[1])
     title = action[1][:1].upper() + action[1][1:]
     return "add_task", {"title": action[1]}, result, f"{title} is on your list." if result.startswith("Added") else \
         f"{title} is on your list already." if result.startswith("It is already") else result.removeprefix("Nothing changed: ")
 
 
-TOOLS = [add_task, see_tasks, change_task]
+TOOLS = [add_task, see_tasks, update_task, change_task]
 LOOK = [see_tasks]  # for a step of a routine

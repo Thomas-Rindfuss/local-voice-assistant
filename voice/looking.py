@@ -15,12 +15,16 @@ import time
 
 import home_settings
 import research
+import task_tools
+import tasks
 from activity import Entry, reads_private
+from guard import LOOK_UP
 from strands import tool
 
 WAIT_S = 15  # how long a spoken question waits for the answer
 ROUTINE_WAIT_S = 45  # and a step of a routine, where nobody stands waiting
 MOST = 3  # in the background at once
+FAILED = "The research stopped with an error."
 FRESH_S = 600  # the same question again within this time gets the answer that was found
 
 log = logging.getLogger("voice.looking")
@@ -46,6 +50,7 @@ class Job:
         self.live, self.call, self.aside, self.task, self.entry = True, None, False, None, None  # live: the person is waiting for it
         self.research = None
         self.question = question
+        self.keep, self.quiet = None, False  # keep: (whose list, the task) it is for. quiet: asked on the Tasks page, which shows it by itself
 
 
 class Looking:
@@ -85,23 +90,66 @@ class Looking:
 
     # ---- the tools ----
 
-    async def look(self, question: str, about: str = "") -> str:
+    async def work(self, job) -> dict:
+        """The research, and if it is for a task, saving what it found there."""
+        found = await job.research.run(home_settings.RESEARCH_MINUTES * 60 - (research.WRAP_S if job.keep else 0))  # saving takes a step more
+        if job.keep:
+            who, task = job.keep
+            options, report = await job.research.write_up(found)
+            trouble = "the search didn't work. Try again later" if job.research.failed and not report else ""
+            try:
+                try:
+                    saved, kept = await asyncio.to_thread(tasks.keep, who, task["id"], job.question, options, report, trouble)
+                except tasks.Changed:
+                    raise
+                except tasks.Refused:  # the file was in use, perhaps
+                    await asyncio.sleep(1)
+                    saved, kept = await asyncio.to_thread(tasks.keep, who, task["id"], job.question, options, report, trouble)
+                words = " and ".join(w for w in (f"{saved} {'option' if saved == 1 else 'options'}" if saved else "", "a report" if kept else "") if w)
+                found["kept"] = f"Saved with the {'new ' if task.get('new') else ''}task {task['title']}: {words}." if words else f"Nothing new was saved with the {'new ' if task.get('new') else ''}task {task['title']}."
+            except tasks.Refused as e:
+                found["kept"] = f"Nothing was saved with the task {task['title']}: {e}"
+        return found
+
+    def look_for_page(self, who: str, task: dict, question: str) -> str:
+        """Asked on the Tasks page: it goes on in the background at once, and nothing is said aloud. Returns what is wrong, or nothing."""
+        if len(self.jobs) >= MOST:
+            return f"{MOST} things are being looked up already. Try again when those are done."
+        if any(job.keep and job.keep[1]["id"] == task["id"] for job in self.jobs):
+            return "Something is being looked up for this task already."
+        job = Job(question, task["title"], Asked(asyncio.Event(), page=True))
+        job.live, job.quiet, job.keep = False, True, (who, task)
+        job.research = research.Research(question, lambda text, form: self.step(job, text, form))
+        job.entry = Entry(question, "", None, "", by="later", full=home_settings.FULL_DETAILS)
+        self.jobs.append(job)
+        job.task = asyncio.create_task(self.work(job))
+        job.teller = asyncio.create_task(self.finish(job))
+        return ""
+
+    async def look(self, question: str, about: str = "", keep=None) -> str:
         asked = self.asked
         if not asked:
             return "This isn't possible here."
         self.found = [f for f in self.found if time.monotonic() - f[0] < FRESH_S]
         for _, agent, before, said in reversed(self.found):
-            if agent is asked.agent and agent is not None and same(question, before):
+            if not keep and agent is asked.agent and agent is not None and same(question, before):
                 return said
-        if any(job.asked.agent is asked.agent and asked.agent is not None and same(question, job.question) for job in self.jobs):
+        going = next((job for job in self.jobs if job.asked.agent is asked.agent and asked.agent is not None and same(question, job.question)), None)
+        if going and keep and not going.task.done():
+            if going.keep and going.keep[1]["id"] != keep[1]["id"]:
+                return f"Not started: this is being looked up for the task {going.keep[1]['title']} already. Tell the user to ask again when that is done."
+            going.keep = keep
+            return f"You are looking this up already. It will be saved with the task {keep[1]['title']} and said by itself when it is there. Tell the user only that."
+        if going:
             return "You are looking this up already. The answer will be said by itself when it is there. Tell the user only that."
         if len(self.jobs) >= MOST:
             return f"Not started: {MOST} things are being looked up already. Tell the user to ask again when those are done."
         job = Job(question, about, asked)
+        job.keep = keep
         job.research = research.Research(question, lambda text, form: self.step(job, text, form))
         job.began = time.monotonic()
         self.jobs.append(job)
-        job.task = asyncio.create_task(job.research.run(home_settings.RESEARCH_MINUTES * 60))
+        job.task = asyncio.create_task(self.work(job))
         try:
             while not job.task.done() and time.monotonic() - job.began < asked.wait and not asked.stop.is_set():
                 await asyncio.wait([job.task], timeout=0.1)
@@ -129,17 +177,43 @@ class Looking:
     def result(self, job) -> str:
         if job.task.cancelled() or (wrong := job.task.exception()):
             log.error("research failed", exc_info=None if job.task.cancelled() else wrong)
-            return "The research stopped with an error. Tell the user that you couldn't look it up."
+            return FAILED + " Tell the user that you couldn't look it up."
         looked = "; ".join(f"{what} {about}: {result}" for what, about, result, _ in job.research.trail)
         said = research.in_words(job.task.result())
         self.found.append((time.monotonic(), job.asked.agent, job.question, said))
         return said + f"\n(What was done, not for the user: {looked[:1500]})"
 
-    def tools(self) -> tuple:
+    def tools(self, for_tasks=True) -> tuple:
+        """for_tasks=False: without the one that saves with a task, for a routine."""
         async def look_it_up(question: str, about: str = "") -> str:
             return await self.look(question, about)
 
         look_it_up.__name__, look_it_up.__doc__ = "research", research.ABOUT
+
+        async def for_task(which: str, title: str, question: str, start_new: bool = False) -> str:
+            if len(self.jobs) >= MOST:
+                return await self.look(question, which)  # it says that it is too much, and no task is started for it
+            try:
+                await asyncio.to_thread(task_tools.can_keep)
+            except tasks.Refused as e:  # nobody's list, or it can't be read: the answer is still worth having
+                return f"{await self.look(question, which)}\n(It can't be kept on a task list. {e})"
+            try:
+                who, task = await asyncio.to_thread(task_tools.for_lookup, which, title, question, start_new)
+            except tasks.Refused as e:
+                return f"Nothing was looked up: {e}"
+            said = ""
+            try:
+                said = await self.look(question, re.sub(r"^(?:buy|get|find|order|choose|pick) ", "", which.strip(), flags=re.I), (who, task))
+            finally:
+                if task.get("new") and said.startswith(("Not started", FAILED)) or task.get("new") and said in ("", "Stopped.", "This isn't possible here."):
+                    if not any(job.keep and job.keep[1]["id"] == task["id"] for job in self.jobs):
+                        with contextlib.suppress(tasks.Refused):  # nothing came of it. If it was changed since, it stays
+                            await asyncio.to_thread(tasks.change, who, task["id"], "delete", rev=task["rev"])
+            if said.startswith("NOT FOUND YET"):
+                said += f" Also say that it will be on their list, with the {'new ' if task.get('new') else ''}task {task['title']}."
+            return said
+
+        for_task.__name__, for_task.__doc__ = LOOK_UP, research.FOR_TASK
 
         @tool
         async def stop_research() -> str:
@@ -148,9 +222,10 @@ class Looking:
             going = [job for job in others if asked and (job.asked.agent is asked.agent or job.asked.person == asked.person and (asked.person or not job.asked.agent))]
             for job in going:
                 job.task.cancel()
-            return f"Stopped looking up: {', '.join(job.about for job in going)}." if going else "What is being looked up is for somebody else, so it goes on." if others else "Nothing was being looked up any more."
+            new = [job.keep[1]["title"] for job in going if job.keep and job.keep[1].get("new")]
+            return f"Stopped looking up: {', '.join(job.about for job in going)}." + (f" Still on their list: {', '.join(new)}." if new else "") if going else "What is being looked up is for somebody else, so it goes on." if others else "Nothing was being looked up any more."
 
-        return tool(look_it_up), stop_research
+        return (tool(look_it_up), stop_research, *([tool(for_task)] if for_tasks else []))
 
     # ---- when it is done ----
 
@@ -168,13 +243,21 @@ class Looking:
             except Exception as e:
                 log.exception("research in the background failed")
                 found, trouble = {"answer": "I couldn't look it up, because something went wrong.", "known": False, "sites": []}, f"It stopped with an error: {type(e).__name__}. "
+                if job.keep:
+                    found["kept"] = f"The task {job.keep[1]['title']} is on your list." if job.keep[1].get("new") else ""
+                    with contextlib.suppress(tasks.Refused):
+                        await asyncio.to_thread(tasks.keep, job.keep[0], job.keep[1]["id"], job.question, [], None, "it stopped with an error. Try again later")
             finally:
                 self.jobs.remove(job)
             if not trouble:
                 self.found.append((time.monotonic(), asked.agent, job.question, research.in_words(found)))
             words = f"Here's what I found about {job.about}. " if found["known"] else f"About {job.about}. "
             words += found["answer"] + (f" That's from {found['sites'][0]}." if found["sites"] and found["known"] else "")
+            if found.get("kept"):
+                words += f" {found['kept']}"
             entry.said = words
+            if job.quiet:
+                return
             await self.remember(job, words)
             if await self.alerts.tell({"speak_on": asked.speak_on, "page": asked.page}, words) is None:
                 trouble += "There was nowhere to say it. It is in the conversation, for when they ask. "
@@ -182,7 +265,7 @@ class Looking:
             entry.trouble += trouble
             for what, about, result, seconds in job.research.trail:
                 entry.steps.append({**Entry._tool({"search": "web_search", "open": "open_page"}[what], {"what": about}, result), "seconds": seconds, "together": False, "failed": False})
-            entry.names.add("research")
+            entry.names.add(LOOK_UP if job.keep else "research")
             entry.full = entry.full and home_settings.FULL_DETAILS  # it may have been switched off meanwhile
             if self.engines.activity:
                 self.engines.activity.add(entry)
@@ -197,7 +280,7 @@ class Looking:
                 agent = await asyncio.to_thread(self.engines.agent_for, None, job.asked.speak_on)
             if agent:
                 await self.engines.remember(agent, self.engines.exchange(f"(The research about {job.about} is finished. You say the answer aloud now.)", [], words))
-                self.engines.keep(agent, f"(Looked up: {job.question})", words, {"research"})
+                self.engines.keep(agent, f"(Looked up: {job.question})", words, {LOOK_UP if job.keep else "research"})
 
     async def close(self):
         for job in self.jobs:

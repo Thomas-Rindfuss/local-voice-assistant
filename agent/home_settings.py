@@ -105,7 +105,7 @@ def _minutes(found: dict) -> int:
 
 def _use(found: dict) -> None:
     """The settings that can change while it runs."""
-    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE, RESEARCH_MINUTES
+    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE, RESEARCH_MINUTES, LOG_FOR_RULES
     HOME = _home(found)  # (latitude, longitude, city), or None if not filled in
     EXACT = _exact(found)
     CLOCK_24 = str(found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
@@ -114,6 +114,7 @@ def _use(found: dict) -> None:
     ACTIVITY_DAYS = _days(found)
     RESEARCH_MINUTES = _minutes(found)
     SPEAKING_VOICE = str(found.get("speaking_voice") or "alba").strip().lower()  # one of those in voice/voices.py
+    LOG_FOR_RULES = found.get("log_for_rules") is True  # for developers: list what no rule understood, see quick.missed
     FULL_DETAILS = found.get("activity_full_details") is True  # also log what is private, to find out what went wrong
 
 

@@ -33,6 +33,7 @@ RANG_S = 60  # how long "stop the timer" means the one that just rang
 STEP = 25  # percent, for "dim" and "brighter"
 MAX_COMMANDS = 5
 LOG_LINES = 2000
+MISSED_LINES = 5000
 
 
 # ---- words ----
@@ -830,6 +831,24 @@ class Quick:
         return "get_time", {}, exact, f"It's {timers.clock(today)}." if what == "time" else f"It's {today:%A, %B} {today.day}."
 
     # The record
+
+    def missed(self, text: str, calls: list, took: float, private=False):
+        """A request that no rule understood, with what the model did, to find out later which rules are worth adding or widening.
+        On this PC only. Whoever calls this leaves out what is about email or the calendar.
+        private: something like that was read earlier in the conversation, so what the tools were given could come from there."""
+        line = {"at": datetime.now().isoformat(timespec="seconds"), "heard": text[:300], "seconds": round(took, 2),
+                "did": [{"tool": tool, "given": {} if private else {k: v if isinstance(v, (int, float)) or v is None else str(v)[:200] for k, v in list((given or {}).items())[:12]},
+                         "worked": not str(result).startswith(("Nothing", "Not ", "Error"))} for tool, given, result in calls[:10]]}
+        file = self.file.with_name("for-rules.jsonl")
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            with file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
+            if file.stat().st_size > MISSED_LINES * 400:
+                kept = file.read_text(encoding="utf-8").splitlines()[-MISSED_LINES // 2:]
+                file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        except OSError as e:
+            log.warning("the list for new rules couldn't be written: %s", e)
 
     def note(self, text: str, by: str, tools: list[str], took: float):
         """One line for each request, on this PC only. What was said is kept only if it is about devices or timers."""
