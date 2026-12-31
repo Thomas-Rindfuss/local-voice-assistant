@@ -75,7 +75,7 @@ function go() {
   document.body.dataset.view = view;
   for (const name in VIEWS) $("view-" + name).hidden = name !== view;
   for (const a of document.querySelectorAll("nav a")) a.hash === "#" + view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
-  document.title = view === "talk" ? "Local Voice Assistant" : view[0].toUpperCase() + view.slice(1) + " · Local Voice Assistant";
+  document.title = view === "talk" ? "Local Personal Agent" : view[0].toUpperCase() + view.slice(1) + " · Local Personal Agent";
   clearInterval(refresher); hush();
   if (before !== view) $("main").scrollTop = 0;
   VIEWS[view]?.();

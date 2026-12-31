@@ -60,7 +60,7 @@ function go(to) {
   for (const v of ["start", "home", "chat"]) $("view-" + v).hidden = v !== to;
   document.querySelector(".foot").hidden = to === "start"; $("options").hidden = to === "start";
   for (const b of document.querySelectorAll("nav button")) b.toggleAttribute("aria-current", b.dataset.go === to);
-  $("title").textContent = { start: "Local Voice Assistant", home: "Tasks", chat: "Chat" }[to];
+  $("title").textContent = { start: "Local Personal Agent", home: "Tasks", chat: "Chat" }[to];
   if (to === "chat") { toEnd(); nowSeen(); } else if (to === "home") showHome();
 }
 for (const b of document.querySelectorAll("nav button")) b.onclick = () => go(b.dataset.go);

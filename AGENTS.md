@@ -1,6 +1,6 @@
 # Notes for AI coding agents
 
-A private voice assistant for Windows. Speech, the language model and device control run on the PC. `README.md` explains the
+Local Personal Agent: a private AI agent for Windows that you can talk to. Speech, the language model and device control run on the PC. `README.md` explains the
 design and the setup; this file is about changing the code.
 
 ```

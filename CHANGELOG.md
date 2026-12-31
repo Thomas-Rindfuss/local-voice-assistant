@@ -1,10 +1,11 @@
 # Changes
 
 What you would notice when using or setting up the assistant, newest first. The full list is in the
-[commits](https://github.com/Thomas-Rindfuss/local-voice-assistant/commits/main).
+[commits](https://github.com/Thomas-Rindfuss/local-personal-agent/commits/main).
 
 ## 31 December 2026
 
+- **New name: Local Personal Agent.** It was called Local Voice Assistant. Old links to the repository still work. If the app on your phone still shows the old name, remove it from the Home Screen and add it again.
 - **Phone app (experimental):** put the assistant on your phone's Home Screen. It has your tasks, its questions with buttons, and the chat, typed or spoken, also away from home. Alerts only say that something needs you, unless you choose otherwise.
   It needs Tailscale, which is free for personal use. Off until you link a phone on the Settings page. See [Phone app](README.md#phone-app).
 - **Telegram (experimental):** ask questions from your phone, typed or as a voice message, and see your tasks with buttons for Done, Later and Drop. If you have connected Google, it also sends you a message when a task is due,

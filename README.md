@@ -1,6 +1,7 @@
-# Local voice assistant
+# Local Personal Agent
 
-A voice assistant that runs on your own Windows PC. Speech recognition, the language model, the voice and the device
+A personal AI agent that runs on your own Windows PC. Talk to it at home or from your phone. It answers questions, controls your lights and
+fans, keeps your to-do list, and can keep up with your email and calendar. Speech recognition, the language model, the voice and the device
 control are all local. Only weather, web search and research, local business lookup and, if you connect them, Google, the phone app and Telegram use the internet.
 
 You can talk to it through a [web page](#the-web-page) on your PC, or through one or more Echo Dots running

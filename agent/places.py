@@ -22,7 +22,7 @@ HOME = home_settings.HOME  # never the exact place, because this is what is sent
 EXACT = home_settings.EXACT  # only for distances, here
 SERVER = "https://overpass-api.de/api/interpreter"
 ADDRESSES = "https://nominatim.openstreetmap.org/search"
-AGENT = {"User-Agent": "local-voice-assistant/1.0"}
+AGENT = {"User-Agent": "local-personal-agent/1.0"}
 KINDS = {
     "pharmacy": "amenity=pharmacy", "drugstore": "amenity=pharmacy", "gas station": "amenity=fuel", "gas": "amenity=fuel",
     "supermarket": "shop=supermarket", "grocery store": "shop=supermarket", "grocery": "shop=supermarket",
