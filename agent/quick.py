@@ -660,6 +660,8 @@ class Quick:
         """What to do, or None to leave it to the model. Changes nothing."""
         recent = time.monotonic() - self.last_at < REMEMBER_S
         last = self.last if recent else None
+        if answered := task_tools.answer(text):  # they were just asked something about their list
+            return [("task", answered)]
         if recent and self.change:
             if actions := follow(text, self.names, self.change, last or []):
                 return actions

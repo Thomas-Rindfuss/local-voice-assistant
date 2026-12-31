@@ -144,6 +144,7 @@ const KINDS = {  // label, explanation, example
   do: ["Switch devices", "One or more lights, fans or plugs, by their exact names.", "Turn off the kitchen lights and the office fan"],
   ask: ["Ask the assistant", "Anything you could ask out loud. It speaks the answer.", "What’s the weather today, and is there anything on my calendar?"],
   say: ["Say something", "It says exactly these words.", "Good morning. Time to get up."],
+  brief: ["Tell what’s new", "What is due, and news about your tasks, email and calendar. Needs no words. For email, connect a Google account first.", ""],
 };
 function edit(r = null) {
   const box = $("editor"), old = r?.routine ?? { name: "", description: "", steps: [{ do: "" }] };
@@ -177,20 +178,20 @@ function edit(r = null) {
     const [kind, words] = Object.entries(step)[0];
     const help = h("p", { id: newId() });
     const text = h("textarea", { rows: 2, "aria-label": "What this step does", "aria-describedby": help.id, value: words });
-    const explain = k => help.replaceChildren(KINDS[k][1], h("br"), `Example: “${KINDS[k][2]}”`);
+    const explain = k => { text.hidden = k === "brief"; help.replaceChildren(KINDS[k][1], ...(KINDS[k][2] ? [h("br"), `Example: “${KINDS[k][2]}”`] : [])); };
     explain(kind);
     const pick = h("select", { "aria-label": "Kind of step", onchange: () => explain(pick.value) }, Object.entries(KINDS).map(([k, [label]]) => h("option", { value: k, selected: k === kind }, label)));
     const el = h("div", { cls: "step" }, h("b"), h("div", {}, h("div", { cls: "line" }, pick,
       iconButton("up", "Move up", () => { el.previousElementSibling?.before(el); number(); }), iconButton("down", "Move down", () => { el.nextElementSibling?.after(el); number(); }),
       iconButton("trash", "Remove this step", () => { el.remove(); number(); })), text, help));
-    el.read = () => ({ [pick.value]: text.value.trim() });
+    el.read = () => ({ [pick.value]: pick.value === "brief" ? "what's new" : text.value.trim() });
     steps.append(el); number(); if (focus) text.focus();
   };
   old.steps.forEach(s => addStep(s));
 
   // where it speaks, and whose it is
   const where = [old.speak_on || []].flat(), echos = [...new Set([...book.echos, ...where.filter(w => w !== "all")])];
-  const speak = echos.map(e => h("input", { type: "checkbox", value: e, checked: where.includes("all") || where.some(w => w.toLowerCase() === e.toLowerCase()) }));
+  const speak = echos.map(e => h("input", { type: "checkbox", value: e, checked: where.includes("all") && !FAR.includes(e) || where.some(w => w.toLowerCase() === e.toLowerCase()) }));
   const mine = (old.person ?? (r || $("whose-row").hidden ? "" : $("whose").value.replace("*", ""))).toLowerCase();
   const people = [...book.people]; if (old.person && !people.some(p => p.name.toLowerCase() === mine)) people.push({ name: old.person, google: false });
   const whose = h("select", { id: id.whose }, h("option", { value: "" }, "Nobody in particular"),
@@ -205,7 +206,7 @@ function edit(r = null) {
       made.days = Object.keys(SETS).find(k => SETS[k].join() === on.join()) || on;
     }
     const on = speak.filter(s => s.checked).map(s => s.value);
-    if (on.length) made.speak_on = where.includes("all") && on.length === speak.length ? "all" : on.length === 1 ? on[0] : on;
+    if (on.length) made.speak_on = where.includes("all") && !on.some(o => FAR.includes(o)) && on.length === speak.filter(s => !FAR.includes(s.value)).length ? "all" : on.length === 1 ? on[0] : on;
     if (whose.value) made.person = whose.value;
     if (old.on === false) made.on = false;
     made.steps = [...steps.children].map(s => s.read());
@@ -373,10 +374,113 @@ async function showVoices() {
 }
 async function showSettings() {
   if (!$("voices").children.length || !$("voices").querySelector(".btn:disabled")) showVoices();
+  showPhone(); showTelegram();
   if (Object.keys(changed).length) return;  // keep what was being changed
   try { saved = await api("GET", "settings"); } catch (e) { return failed($("settings"), e, showSettings); }
   drawSettings();
 }
+// ---- reaching it from elsewhere ----
+const FAR = ["Phone", "Telegram"];  // not Echos: they aren't part of "all"
+function qrCode(squares, size = 4, edge = 4) {
+  const code = h("canvas", { width: (squares.length + 2 * edge) * size, height: (squares.length + 2 * edge) * size, role: "img", "aria-label": "QR code with the same address" }), pen = code.getContext("2d");
+  pen.fillStyle = "#fff"; pen.fillRect(0, 0, code.width, code.height); pen.fillStyle = "#000";
+  squares.forEach((line, y) => [...line].forEach((x, i) => x === "1" && pen.fillRect((i + edge) * size, (y + edge) * size, size, size)));
+  return code;
+}
+
+// ---- the phone app ----
+async function showPhone(found) {
+  const box = $("phone"), head = h("header", {}, h("h2", {}, "Phone app"), h("p", {}, "Your tasks, its questions and the chat on your phone, with alerts. Also away from home."));
+  try { found ??= await api("GET", "phone"); } catch (e) { return box.replaceChildren(head, h("p", { cls: "notice bad" }, e.message)); }
+  const doing = (method, path, body, said) => async e => {
+    e.target.disabled = true;
+    try { showPhone(await api(method, path, body)); if (said) toast(said); } catch (x) { toast(x.message, true); e.target.disabled = false; }
+  };
+  const row = (title, about, ...control) => h("div", { cls: "row tall" }, h("div", {}, h("b", {}, title), h("p", {}, about)), control);
+  const ready = found.on && found.shared && found.address, trouble = found.trouble ? h("div", { cls: "notice bad" }, found.trouble) : "";
+  const open = !found.public ? "" : h("div", { cls: "notice bad" }, h("b", {}, "This address is open to the whole internet"), h("span", {}, "Tailscale’s Funnel is on for it. The app refuses such visitors, but it isn’t needed. To switch it off, run: tailscale funnel reset"));
+  if (!ready && !found.people.some(p => p.linked)) {
+    const command = `tailscale serve --bg ${found.port}`;
+    return box.replaceChildren(head, trouble, open, h("div", { cls: "notice" }, h("b", {}, "How it reaches your phone"),
+      h("span", {}, "Over Tailscale, a free app that connects your own devices directly and encrypted. Only devices signed in to your Tailscale network can open the page. Alerts go through Apple’s or Google’s push service, encrypted.")),
+      h("ol", { cls: "steps-to" }, h("li", { cls: found.on ? "done" : "" }, "Install Tailscale on this PC and on your phone, from tailscale.com, and sign in to the same account on both."),
+        h("li", { cls: found.shared ? "done" : "" }, "On this PC, open a terminal and run: ", h("code", {}, command), " The first time, it gives you a web address where you allow it."), h("li", {}, "Come back here and press “Check again”. Then you can link your phone.")),
+      h("div", { cls: "unit after" }, h("button", { type: "button", cls: "btn primary compact", onclick: doing("GET", "phone?again=true") }, "Check again"), h("span", { cls: "dim" }, !found.installed ? "Tailscale isn’t installed yet." : !found.on ? "Tailscale isn’t on." : !found.shared ? "The app isn’t shared yet." : "")));
+  }
+  const place = h("div", {});
+  const link = p => async e => {
+    e.target.disabled = true;
+    try {
+      const { address, minutes, squares } = await api("POST", "phone/link", { who: p.key });
+      place.replaceChildren(h("div", { cls: "notice linking" }, qrCode(squares), h("div", {}, h("b", {}, `Scan this with ${p.key === "_home" ? "your" : p.name + "’s"} phone`),
+        h("span", {}, "Tailscale has to be on there. Then open the page’s Share menu and choose “Add to Home Screen”."), h("span", {}, `The code works once, for ${minutes} minutes. Whoever opens it on your Tailscale network gets this list.`))));
+      const until = Date.now() + minutes * 6e4, before = JSON.stringify(found.people);
+      const look = setInterval(async () => {
+        if (!place.isConnected || Date.now() > until) { clearInterval(look); return place.replaceChildren(); }
+        const now = await api("GET", "phone").catch(() => null);
+        if (now && JSON.stringify(now.people) !== before) { clearInterval(look); showPhone(now); toast("The phone is linked"); }
+      }, 2000);
+    } catch (x) { toast(x.message, true); }
+    e.target.disabled = false;
+  };
+  const phones = n => n ? `Alerts go to ${n === 1 ? "one phone" : n + " phones"}.` : "No phone gets alerts yet: allow them in the app.";
+  box.replaceChildren(head, trouble, open, ready ? "" : h("div", { cls: "notice bad" }, h("b", {}, "The app can’t be reached right now"), h("span", {}, !found.on ? "Tailscale isn’t on, on this PC." : `Tailscale doesn’t share it. Run: tailscale serve --bg ${found.port}`)), h("div", { cls: "rows" },
+    found.people.map(p => row(p.name, p.linked ? `Linked to ${p.linked}. ${phones(p.phones)}` : "Not linked.",
+      p.linked ? h("button", { type: "button", cls: "btn compact", onclick: doing("POST", "phone/unlink", { who: p.key }, "The phone isn’t linked any more") }, "Unlink")
+        : h("button", { type: "button", cls: "btn compact", disabled: !ready, onclick: link(p) }, "Link a phone"))), place,
+    row("Say what it is about", "Alerts show the task, question or answer itself, also on a locked phone. Without this they only say that something needs you.",
+      toggle(found.details, "Say what it is about", doing("PUT", "phone", { details: !found.details }, "Saved"))),
+    found.address && row("Address", "It opens only on your Tailscale network.", h("span", { cls: "address" }, found.address))));
+}
+
+// ---- Telegram ----
+async function showTelegram(found) {
+  const box = $("telegram");
+  try { found ??= await api("GET", "telegram"); } catch (e) { return box.replaceChildren(h("header", {}, h("h2", {}, "Telegram"), h("p", {}, e.message))); }
+  const doing = (method, path, body, said) => async e => {
+    e.target.disabled = true;
+    try { showTelegram(await api(method, path, body)); toast(said); } catch (x) { toast(x.message, true); e.target.disabled = false; }
+  };
+  const row = (title, about, control) => h("div", { cls: "row tall" }, h("div", {}, h("b", {}, title), h("p", {}, about)), control);
+  const head = h("header", {}, h("h2", {}, "Telegram"), h("p", {}, "Optional: another way to ask questions, see your tasks and get messages when you are away. It isn’t as private as the phone app."));
+  if (!found.bot) {
+    const id = newId(), token = h("input", { type: "password", id, autocomplete: "off", spellcheck: "false", maxlength: 100, placeholder: "The bot’s token" });
+    const connect = h("button", { type: "submit", cls: "btn primary compact" }, "Connect");
+    return box.replaceChildren(h("details", { cls: "fold", open: !!found.trouble }, h("summary", {}, h("h2", {}, "Telegram"), h("span", {}, "Optional, and less private than the phone app")), found.trouble && h("div", { cls: "notice bad" }, found.trouble), h("div", { cls: "notice" }, h("b", {}, "What passes through Telegram"),
+      h("span", {}, "Chats with a bot aren’t end-to-end encrypted. What you ask there and what it answers, also about your email and calendar, passes through Telegram’s servers and stays in the chat. Without Telegram, none of it leaves this PC that way.")),
+      h("ol", { cls: "steps-to" }, h("li", {}, "In Telegram, open a chat with @BotFather. Check that it has the blue tick."), h("li", {}, "Send /newbot and follow its questions. The name is up to you."),
+        h("li", {}, "Copy the token that it shows, and paste it here. It is a password: anyone who has it can use your bot.")),
+      h("form", { cls: "unit", onsubmit: async e => {
+        e.preventDefault(); connect.disabled = true;
+        try { showTelegram(await api("PUT", "telegram", { token: token.value })); toast("The bot is connected. Now link your account."); } catch (x) { toast(x.message, true); connect.disabled = false; }
+      } }, h("label", { for: id, cls: "unseen" }, "The bot’s token"), token, connect)));
+  }
+  const place = h("div", {});
+  const link = p => async e => {
+    e.target.disabled = true;
+    try {
+      const { address, minutes, squares } = await api("POST", "telegram/link", { who: p.key });
+      place.replaceChildren(h("div", { cls: "notice linking" }, qrCode(squares), h("div", {}, h("b", {}, `Scan this with ${p.key === "_home" ? "your" : p.name + "’s"} phone, then press Start`),
+        h("span", {}, `It works once, for ${minutes} minutes. Whoever opens it gets this list, so don’t send it to anyone.`), h("a", { href: address, target: "_blank", rel: "noreferrer" }, "Or open it in Telegram on this PC"))));
+      const until = Date.now() + minutes * 6e4, before = JSON.stringify(found.people);
+      const look = setInterval(async () => {
+        if (!place.isConnected || Date.now() > until) { clearInterval(look); return place.replaceChildren(); }
+        const now = await api("GET", "telegram").catch(() => null);
+        if (now && JSON.stringify(now.people) !== before) { clearInterval(look); showTelegram(now); toast("The account is linked"); }
+      }, 2000);
+    } catch (x) { toast(x.message, true); }
+    e.target.disabled = false;
+  };
+  box.replaceChildren(head, found.trouble && h("div", { cls: "notice bad" }, found.trouble), h("div", { cls: "rows" },
+    found.people.map(p => row(p.name, p.linked ? `Linked to ${p.linked}.${p.blocked ? " They have blocked the bot, so nothing is sent." : ""}` : "Not linked.",
+      p.linked ? h("button", { type: "button", cls: "btn compact", onclick: doing("POST", "telegram/unlink", { who: p.key }, "The account isn’t linked any more") }, "Unlink")
+        : h("button", { type: "button", cls: "btn compact", onclick: link(p) }, "Link an account"))), place,
+    row("Say what it is about", "Messages that it starts itself show the task, with buttons. Without this they only say that something needs you, and you press to see it.",
+      toggle(found.details, "Say what it is about", doing("PUT", "telegram", { details: !found.details }, "Saved"))),
+    row(`@${found.bot}`, "Disconnecting forgets the token and all links. What is in the chats stays in Telegram.",
+      h("button", { type: "button", cls: "btn compact", onclick: async e => { if (await confirmBox("Disconnect Telegram?", "To use it again, you enter the token and link the accounts again.", "Disconnect")) doing("POST", "telegram/off", {}, "Telegram is disconnected")(e); } }, "Disconnect"))));
+}
+
 function drawSettings() {
   changed = {};
   const bar = h("div", { cls: "savebar", hidden: true }), message = h("span", { role: "status" }, "Unsaved changes");
@@ -419,14 +523,18 @@ function drawSettings() {
     look.disabled = false;
   } }, "Find");
 
-  const save = h("button", { type: "submit", cls: "btn primary" }, "Save changes"), days = newId(), minutes = newId();
+  const save = h("button", { type: "submit", cls: "btn primary" }, "Save changes"), days = newId(), minutes = newId(), times = newId();
   bar.append(message, h("button", { type: "button", cls: "btn quiet", onclick: drawSettings }, "Undo"), save);
   $("settings").replaceChildren(
     group("Thinking", "How long the model thinks before it answers. More can help with harder questions, but you wait longer. Rules, such as “lights off”, never wait for it.",
       row("Questions", "When someone is waiting for an answer. Low adds about a second.", segments("Thinking for questions", LEVELS, saved.thinking.questions, v => set("thinking", "questions", v))),
       row("Timed routines", "Nobody is waiting, so it can take its time.", segments("Thinking for timed routines", LEVELS, saved.thinking.timed_routines, v => set("thinking", "timed_routines", v)))),
     group("Looking things up", "For some questions it opens web pages and follows their links. If that takes longer than about 15 seconds, it goes on in the background and tells you the answer later.",
-      row("Look things up for at most", "After this time it tells you what it has found so far.", numeric(minutes, saved.research_minutes, saved.limits.research_minutes, "minutes", v => set("research_minutes", null, v)), minutes)),
+      row("Look things up for at most", "After this time it tells you what it has found so far. For a task it may take twice as long.", numeric(minutes, saved.research_minutes, saved.limits.research_minutes, "minutes", v => set("research_minutes", null, v)), minutes)),
+    group("Email and calendar looks", "At these times it looks for news about your tasks. It is on for everyone who has connected Google. Switch it off for a person at the bottom of the Tasks page.",
+      row("Look at", "One to six times a day, separated by commas. It also looks shortly before a routine that tells what’s new.", h("div", { cls: "unit" }, h("input", { type: "text", id: times, value: saved.assistant.look_times.join(", "), autocomplete: "off", maxlength: 60, oninput: e => set("assistant", "look_times", e.target.value.split(/[,\s]+/).filter(Boolean).map(x => x.replace(/^(\d):/, "0$1:"))) })), times),
+      row("Thinking", "How long it thinks about each email. Nobody waits for it, but more takes longer and keeps the graphics card busy.", segments("Thinking for email", LEVELS, saved.assistant.thinking, v => set("assistant", "thinking", v))),
+      row("Messages", "It starts a message only between these times. They go to the phone app or to Telegram, whichever you have linked above.", h("div", { cls: "unit" }, [0, 1].map(i => h("input", { type: "time", "aria-label": i ? "Until" : "From", value: saved.assistant.message_window[i], onchange: e => { const w = [...(changed.assistant?.message_window || saved.assistant.message_window)]; w[i] = e.target.value; set("assistant", "message_window", w); } }))))),
     group("Time and place", "",
       row("Clock", "How times are said and shown.", segments("Clock", [[12, "3:05 PM"], [24, "15:05"]], saved.clock, v => set("clock", null, v))),
       row("Find your home", "With your address, it can tell which shop is nearest. Find sends what you type to OpenStreetMap, once. Only the position is saved, not the address. A town or postal code works too, less exactly.", h("div", { cls: "finder" }, h("div", { cls: "unit" }, search, look), matches), place.find),
@@ -471,7 +579,7 @@ async function showStatus() {
       group("People and plans", count("Voice profiles", !s.voices.ready ? "The voice recognition model isn’t installed" : s.voices.names.length ? listed(s.voices.names) : "Say “set up my voice profile” to an Echo", s.voices.names.length),
         count("Routines", "", s.routines), count("Timers running", "", s.timers), count("Reminders waiting", "", s.reminders))),
       h("div", { cls: "stack" }, group("Echos", s.echos.length ? s.echos.map(e => row(e.name, e.address, e.connected ? "good" : "bad", e.connected ? "Connected" : "Not connected")) : h("div", { cls: "row" }, h("p", {}, "No Echo is set up. You can use the Talk page."))),
-      group("Services", service("Google", google, on.google_people.length || on.google_shared), service("Web search", "Tavily", on.web_search), service("Hue bridge", "", on.hue), service("Fans", "", on.fans), service("Home location", "For the weather and nearby places", on.weather)))),
+      group("Services", service("Google", google, on.google_people.length || on.google_shared), row("Looks at email and calendar", s.looks.people.length ? `For ${listed(s.looks.people.map(p => p === "_home" ? "everyone" : p.replace(/-/g, " ").replace(/\b./g, c => c.toUpperCase())))}` : "You can switch it on at the bottom of the Tasks page", s.looks.people.length ? "good" : "", s.looks.people.length ? "On" : "Off"), service("Web search", "Tavily", on.web_search), service("Phone app", on.phone ? "" : "You can link it on the Settings page", on.phone), service("Telegram", on.telegram ? "" : "Optional. You can connect it on the Settings page", on.telegram), service("Hue bridge", "", on.hue), service("Fans", "", on.fans), service("Home location", "For the weather and nearby places", on.weather)))),
     group("Devices", s.devices.length ? Object.entries(kinds).map(([kind, title]) => [title, s.devices.filter(d => d.kind === kind).map(d => d.name).sort()]).filter(([, names]) => names.length)
       .map(([title, names]) => h("div", { cls: "row tall" }, h("div", {}, h("b", {}, title)), h("div", { cls: "tags" }, names.map(n => h("span", { cls: "tag" }, n))))) : h("div", { cls: "row" }, h("p", {}, "No lights or fans were found."))));
 }

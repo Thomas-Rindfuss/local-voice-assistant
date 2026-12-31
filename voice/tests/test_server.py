@@ -24,7 +24,9 @@ sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).
 import uvicorn
 
 import fake_hue
+import google_tools
 import home_agent
+import home_settings
 import server
 import tasks
 import timers
@@ -47,6 +49,9 @@ def start_server():
     home_agent.DATA = Path(tempfile.mkdtemp(prefix="page-test-"))
     tasks.FOLDER = home_agent.DATA / "assistant"
     timers.FILE = home_agent.DATA / "timers.json"
+    home_settings.FILE = home_agent.DATA / "settings.json"
+    home_settings.FILE.write_text("{}")
+    google_tools.FOLDER, google_tools.TOKEN_FILE = home_agent.DATA / "google", home_agent.DATA / "google" / "token.bin"
     fake_hue.install()
     server.load_settings = lambda: []
     server.ORIGINS = {ORIGIN}

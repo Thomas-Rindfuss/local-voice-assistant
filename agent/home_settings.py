@@ -5,6 +5,7 @@ What the Settings page changes takes effect at once: see change() here, and appl
 """
 
 import json
+import re
 from pathlib import Path
 
 FILE = Path(__file__).resolve().parent.parent / "settings.json"
@@ -103,9 +104,43 @@ def _minutes(found: dict) -> int:
     return minutes
 
 
+ASSISTANT_USUAL = {"people": [], "off": [], "look_times": ["07:00", "13:00", "19:00"], "thinking": "none", "message_window": ["09:00", "21:30"]}
+
+
+def is_time(text) -> bool:
+    return isinstance(text, str) and bool(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text))
+
+
+def assistant_wrong(name: str, value) -> str:
+    """What is wrong with one of these settings, or nothing."""
+    if name in ("people", "off"):
+        return "" if isinstance(value, list) and all(isinstance(p, str) and re.fullmatch(r"[\w-]{1,80}", p) for p in value) else f"{name} should be a list of names"
+    if name == "look_times":
+        return "" if isinstance(value, list) and 1 <= len(value) <= 6 and all(map(is_time, value)) else "look_times should be one to six times such as 07:00"
+    if name == "message_window":
+        return "" if isinstance(value, list) and len(value) == 2 and all(map(is_time, value)) and value[0] < value[1] else "message_window should be two times, the earlier one first"
+    if name == "thinking":
+        return "" if value in LEVELS else "thinking should be none, low, medium or high"
+    return f'there is no "{name}"'
+
+
+def _assistant(found: dict) -> dict:
+    """The looks at email and calendar in the background, for everybody in "people". Who connects Google is put there by looks.py, unless they are in "off"."""
+    result, given = {k: v for k, v in ASSISTANT_USUAL.items()}, found.get("assistant") or {}
+    if not isinstance(given, dict):
+        print('settings.json: "assistant" should start with { and end with }, so it is ignored', flush=True)
+        return result
+    for name, value in given.items():
+        if wrong := assistant_wrong(name, value):
+            print(f'settings.json: in "assistant", {wrong}, so the usual is used', flush=True)
+        else:
+            result[name] = sorted(set(value)) if name == "look_times" else value
+    return result
+
+
 def _use(found: dict) -> None:
     """The settings that can change while it runs."""
-    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE, RESEARCH_MINUTES, LOG_FOR_RULES
+    global HOME, EXACT, CLOCK_24, VOICES, THINKING, ACTIVITY_DAYS, FULL_DETAILS, SPEAKING_VOICE, RESEARCH_MINUTES, LOG_FOR_RULES, ASSISTANT
     HOME = _home(found)  # (latitude, longitude, city), or None if not filled in
     EXACT = _exact(found)
     CLOCK_24 = str(found.get("clock") or "").strip() == "24"  # 15:05 instead of 3:05 PM
@@ -113,6 +148,7 @@ def _use(found: dict) -> None:
     THINKING = _thinking(found)
     ACTIVITY_DAYS = _days(found)
     RESEARCH_MINUTES = _minutes(found)
+    ASSISTANT = _assistant(found)
     SPEAKING_VOICE = str(found.get("speaking_voice") or "alba").strip().lower()  # one of those in voice/voices.py
     LOG_FOR_RULES = found.get("log_for_rules") is True  # for developers: list what no rule understood, see quick.missed
     FULL_DETAILS = found.get("activity_full_details") is True  # also log what is private, to find out what went wrong

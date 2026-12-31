@@ -1,7 +1,7 @@
 # Local voice assistant
 
 A voice assistant that runs on your own Windows PC. Speech recognition, the language model, the voice and the device
-control are all local. Only weather, web search, local business lookup and Google (if you connect it) use the internet.
+control are all local. Only weather, web search and research, local business lookup and, if you connect them, Google, the phone app and Telegram use the internet.
 
 You can talk to it through a [web page](#the-web-page) on your PC, or through one or more Echo Dots running
 [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist).
@@ -20,6 +20,7 @@ You can talk to it through a [web page](#the-web-page) on your PC, or through on
 - **A setup assistant, on that page and on every Echo:** ask it why something happened, how something works, or to change a setting. See [The setup assistant](#the-setup-assistant).
 - Philips Hue lights, Kasa lights and plugs, and Tuya-based ceiling fans, all over the local network.
 - **A task list for each person (experimental):** "add milk to my task list", "the water bill is paid", "what do I have to do this week?" See [Tasks](#tasks).
+- **It keeps up with your email and calendar (experimental):** ask "what's new?" to hear what needs you. See [What's new](#whats-new).
 - Timers, reminders, weather, local business lookup ("when does the pharmacy close?") and web search.
 - **Looking things up properly:** it opens web pages and follows their links, and if that takes long it tells you the answer later. See [Looking things up](#looking-things-up).
 - Read-only Gmail and Google Calendar.
@@ -50,7 +51,7 @@ follows your light or dark theme.
 | Page | What you can do there |
 |---|---|
 | **Talk** | Speak or type to the assistant with this PC's microphone and speakers |
-| **Tasks** | See, add, finish, postpone and change [tasks](#tasks), for each person, and see what happened to each |
+| **Tasks** | See, add, finish, postpone and change [tasks](#tasks), for each person, see what happened to each, and [what it found in your email](#whats-new) |
 | **Routines** | See, add, change, try, switch off and delete [routines](#routines), and see when each last ran |
 | **Activity** | See why it did something: what it heard, whether the rules or the model answered, its thinking, each tool with its result, and the time each step took |
 | **Settings** | Choose the [voice it speaks with](#choosing-a-voice), how long it thinks, the clock, your town and more. Changes work without a restart |
@@ -150,7 +151,7 @@ from Hugging Face the first time (4 to 8 MB) and then works without the internet
 
 The log is kept on your PC for 7 days, unless you choose otherwise. It leaves out what is private:
 
-- For a request that reads email, the calendar or earlier conversations, only the tools and the times are kept, and who asked where. (If there
+- For a request that reads email, the calendar or earlier conversations, only the tools and the times are kept, and who asked where. The answer to "what's new?" is kept, because the Tasks page shows the same. (If there
   are voice profiles, that includes how alike the voice was to each of them.)
 - After such a request, the model's thinking and answers in the same conversation are left out too, because they could repeat it.
 - If there are voice profiles, the words of an unknown voice are not kept.
@@ -294,6 +295,7 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
 | `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
 | `tasks.py`, `task_tools.py` | Keep a list that a voice and a page can both change | `timers.py`, `history.py`, `windows_crypt.py` |
+| `mailbox.py`, `judging.py`, `whats_new.py` | Let the model judge an email without giving it any tools, check its answer with code, and say what is new | `google_tools.py`, `tasks.py` |
 | `timers.py` | Keep a list that survives a restart | `home_settings.py` |
 | `screen.py` | Ask the model a yes-or-no kind of question in a separate request, with an answer in a fixed form | Nothing |
 | `google_tools.py`, `connect_google.py` | Sign in to Google and read email and calendars | `timers.py`, `windows_crypt.py` |
@@ -313,6 +315,12 @@ the model can use its research tool instead (`agent/research.py`):
 
 It opens at most 20 pages for one question, and goes at most 4 links deep from a search result.
 
+**For a task it digs deeper.** "Find me the cheapest desk chair" is a decision, not a quick fact. So a search that is saved with a [task](#tasks) starts with several
+searches at once, in different words, and reads at least ten different websites before it answers, if there are that many, and up to 40 pages. It compares the shops, with the price
+of the exact size or version and the delivery. For opinions it looks for owners' reviews and forums. This usually takes two to five minutes, in the background, and at most twice the time in `research_minutes`, so 10 minutes.
+
+Many shops show the price of a size only after a click. The page reader takes those prices from the data that the shop puts in the page for search engines.
+
 **When it takes long.** You wait for at most about 15 seconds. After that it says that it will keep looking, and you can talk about something else. When it
 is done, it says the answer on the Echo where you asked, or on the page if you asked there. It takes at most 5 minutes (`research_minutes`, also on the
 Settings page), and then tells you what it has so far. Anything you ask in the meantime goes first. Up to three searches can go on at once. Say
@@ -320,7 +328,8 @@ Settings page), and then tells you what it has so far. Anything you ask in the m
 
 **What it can open.** Only ordinary public pages over a secure connection (https). Addresses in your home network are refused, also when a public page
 sends it there. It doesn't sign in, fill in forms, run scripts or keep cookies, so pages that need a real browser stay closed, and it
-doesn't try to get around a site that refuses it. PDFs can't be read yet.
+doesn't try to get around a site that refuses it. It reads the text of PDFs, up to 60 pages, but not scanned ones. The report of a task lists the pages that wouldn't open, so that you can open
+them yourself. Where other people's experience matters, it also has a link that searches Reddit, which doesn't let programs in.
 
 **What others see.** The search service gets the search words, and the websites see a visit from your internet address, as if you had opened the page yourself. Don't
 put private things in such a question.
@@ -380,14 +389,130 @@ Without voice profiles there is one list for everyone. If somebody makes a voice
 The lists are in `agent/data/assistant`, encrypted for your Windows account, with a copy from before the day's first change. Finished tasks are deleted after 90 days.
 What you say about tasks is also in your saved conversation and the [activity log](#the-activity-log), which aren't encrypted.
 
-**This is phase 1, and it is experimental.** The list only knows what you tell it. It is the groundwork for an assistant that keeps up with things by itself. Still to do:
+The list is experimental. Planned for later, without a promise: noticing plans you mention in conversation, and keeping its memory tidy.
 
-| Next | What it adds |
+### What's new
+
+Ask **"what's new?"** and it tells you what is due today or tomorrow, what is overdue, and what changed in your tasks. This works for everyone, at once, and without the language model.
+
+If you have [connected Google](#email), it can also **look at your email and calendar by itself** (experimental). That is on for everyone who has connected Google, and you can switch it off for each person at the bottom of the Tasks page. Three times a day:
+
+- It reads new email. A bill, a delivery, an appointment or a question from a real person becomes a task, or is added to the task it belongs to. "Your order has shipped" goes with the order you already had.
+- It compares your calendar with the last time, and notices what was moved, cancelled or added by someone else.
+- It puts other news, such as "School is closed on Thursday", on a short list for a week.
+
+Nothing is said aloud until you ask. An alert on your phone is possible, with the [phone app](#phone-app). What you have heard to the end isn't repeated, except what is due.
+
+| You could say | What happens |
 |---|---|
-| Phase 2: email and calendar | A few times a day it looks at what is new, adds tasks or adds what is new to them, and tells you when you ask "what's new?" or in a morning routine. Off until you switch it on. Email can't switch devices |
-| Later | Noticing plans you mention in conversation, and keeping its memory tidy |
+| "What's new?" or "What did I miss?" | The five most important things, and then the rest if you want it |
+| "Check my email again" | It looks now. Ask what's new a minute later |
+| "Look on January 8 whether the chair has been sent" | It looks on that day, and tells you what it found when you ask. This ends by itself when the task is done |
+| "Stop telling me about Brickdeals" | It leaves that out from now on. "Tell me about Brickdeals again" undoes it |
 
-These are plans, not promises.
+Sometimes it isn't sure whether two tasks are one, such as "New printer" that you added and "Kestrel printer delivery" from an email. Then it ends with a question:
+"One question: on your list are New printer, and Kestrel printer delivery. Are they the same thing?"
+
+- **"Yes"** makes them one task that knows what both knew. **"No, they're separate"** keeps both, and it doesn't ask again.
+- **"Separate them again"** takes it back. That works for 30 days, by voice or on the Tasks page.
+- It never joins tasks without your yes, unless both have the same parcel number. It asks at most two questions a day, and looks for them once a day, at night if the PC is on.
+- You can also say it yourself: "The new printer and the Kestrel delivery are the same thing."
+
+Some shops and delivery companies never say that a package has arrived. The day after it was expected, it ends with "Has it arrived?" **"Yes"** finishes the task, and **"not yet"** makes it ask again a few days later.
+
+For a morning briefing, use the step **Tell what's new** in a [routine](#routines). It looks at your email shortly before.
+
+**What it does with an email**
+
+1. Code leaves out what you told it to, and what Gmail sorted into Promotions or Social, without opening it. Without those tabs in Gmail, the model reads all of it. Something that looks like a bill is kept, because Gmail sometimes files those as advertising.
+2. A separate check looks for text that tries to give the assistant orders. Such an email is set aside. The Tasks page lists it, and nothing else is done with it.
+3. The model fills in a form about the email: what it is, and which task it belongs to. It has no tools while it does that.
+4. Code checks the form against the email. The amount and the date must really be in it, and code works out the date. Links and phone numbers are left out. The parcel number tells which order a delivery company writes about.
+
+An email can only add to your list. It can't switch a device, send anything or delete a task. It can finish a task only if that task came from the same sender. Otherwise it asks you.
+It reads your email but never changes it, not even to "read".
+
+**On the Tasks page** you can see when it looked and what it did, what it set aside, and what it leaves out. Each task shows its history: a heading for each step, and a click opens the explanation and which email it is from.
+"Messages to you" lists what was worth a message. It is sent if you have linked the [phone app](#phone-app) or [Telegram](#telegram).
+"Delete everything" removes the tasks and all that it remembers from your email, and switches it off.
+
+**Good to know**
+
+- It makes mistakes: check anything important in the email itself.
+- Whoever can use this PC can read on the Tasks page what it found. Only short facts, senders and subjects are kept, encrypted for your Windows account, never whole emails. What it said when you asked "what's new?" is also in the activity log and the saved conversation, which aren't encrypted.
+- It works for five minutes at a time at most, and stops at once when someone asks something. The first time, it goes through the last two weeks, which can take a while.
+- If it couldn't reach Google or the PC was asleep, it catches up later, and "what's new?" tells you if something is wrong.
+- Gmail and Google Calendar only, on this PC only: the emails go to no other service. If you connect [Telegram](#telegram), what you ask there about them does.
+
+### Phone app
+
+*Experimental, and off until you link a phone.* A page for the Home Screen of your phone, with your tasks, the questions that only you can answer, and the chat, typed or spoken. It also works away from home, and it can send you alerts.
+
+It reaches your PC over [Tailscale](https://tailscale.com), an app that connects your own devices with each other over an encrypted connection. A personal account is free. To set it up:
+
+1. Install Tailscale on the PC and on your phone, and sign in to the same account on both.
+2. On the PC, open a terminal and run `tailscale serve --bg 8095`. The first time, it gives you a web address where you allow it. It stays on after a restart.
+3. On the assistant's web page, open **Settings**. Under **Phone app**, press **Link a phone** and scan the code with your phone. It works once, for ten minutes.
+4. On an iPhone, tap **Share** in Safari, then **Add to Home Screen**. Open the app from there and press **Allow alerts**. An iPhone allows them only for apps on the Home Screen. The app needs iOS 17.5 or newer.
+
+Tailscale has to be on when you open the app. Alerts also arrive without it.
+
+| In the app | What it does |
+| --- | --- |
+| **Tasks** | The questions, what is new, and your list. Tap the circle for done, or the task to see its details and history, or to choose **Later** or **Drop** |
+| **Chat** | Anything that you can ask an Echo, typed or with the microphone. It can read the answers aloud |
+| **Options**, top right | Alerts on this phone, and reading answers aloud |
+
+You get an alert for a timer or reminder that you set there, for a [routine](#routines) that speaks to "Phone", when an answer is ready and you aren't looking, and for what is due or new in your tasks. These messages and questions need a connected Google account for now, because they come from the looks at email and calendar.
+Questions come at most once an hour. What it starts itself comes only between the hours in the settings. A timer that can't be sent for a minute sounds at home instead, and a reminder is always said at home too.
+
+What keeps it safe:
+
+- Only devices on your Tailscale network can open the page, and only a sign-in that you have linked sees anything. Nothing has to be opened in your router.
+- Settings, routines, the activity log and accounts aren't in the app. It is a small server of its own, on another port.
+- Alerts go through the push service of the phone's maker (Apple, Google or Mozilla). They are encrypted, so it sees only when one is sent and roughly how long it is.
+  They only say that something needs you. "Say what it is about" on the Settings page changes that, and then the text can be read on a locked phone.
+- Lights and fans work from there.
+- What waited for more than ten minutes isn't carried out any more. If the connection drops, sending the same message again doesn't do it twice, unless the assistant was restarted in between.
+- The chat isn't stored: it is empty after the assistant restarts. Only alerts that you haven't seen yet are kept, encrypted for your Windows account.
+- The PC's name in Tailscale becomes public, because it gets a certificate. Choose one that says nothing about you. Leave Tailscale's Funnel off: that would open the address to everyone.
+
+Each person links their own Tailscale sign-in, and gets their own list and conversation. People who share one sign-in share what the app shows.
+
+The code is in `voice/phone.py`, `voice/push.py` and `voice/web-phone/`. What it has in common with Telegram is in `voice/away.py`.
+
+### Telegram
+
+*Experimental, and off until you connect it.* Another way to reach the assistant on your phone, with a Telegram bot of your own. It needs no Tailscale, but it is less private than the [phone app](#phone-app). If you have alerts on in the app, messages that it starts itself go only there.
+
+> **What passes through Telegram:** chats with a bot aren't end-to-end encrypted. What you ask there and what it answers, also about your email and calendar, passes through Telegram's servers
+> and stays in the chat.
+
+To connect it, open **Settings** on the web page and click Telegram to see the steps: make a bot with @BotFather, paste its token, and scan the QR code with your phone. The code works once,
+for ten minutes. Each person links their own account, and gets their own conversation and task list there.
+
+| In the chat | What it does |
+| --- | --- |
+| A question, typed or as a voice message | The same as saying it to an Echo |
+| `/tasks` | Your list, with a button for each task. Press one to see it, with **Done**, **Later**, **Drop** and **More** |
+| `/new` | "What's new?", with buttons for the tasks in it |
+| `/stop` | Stops your answer, and drops what you sent after it |
+
+It also starts a message itself: when a task is due today or tomorrow or comes back from Later, when an appointment today or tomorrow was moved or cancelled, and to ask "Has it arrived?" or
+"Are these the same thing?". Each comes once, and only between the hours in the settings. "Say what it is about" can be switched off: then it only says that something needs you. These messages and questions need a connected Google account for now, because they come from the looks at email and calendar.
+A timed [routine](#routines) can speak to Telegram too, such as a morning briefing. A timer that you set there is sent there, and a reminder is also said at home. If Telegram can't be reached for a minute, the timer sounds at home instead.
+
+What keeps it safe:
+
+- Your PC fetches the messages from Telegram. Nothing has to be opened in your router.
+- Only linked accounts get an answer, and only in a private chat. Anyone else who finds the bot hears nothing.
+- Code handles the buttons, not the language model, and a button works only for the version of the task that it was shown with.
+- Lights and fans work from there.
+- What you sent more than ten minutes ago, for example while the PC was asleep, isn't carried out any more. It asks you to send it again.
+- It doesn't act on messages that you forward, because somebody else wrote them.
+- The token is encrypted for your Windows account, and the page never shows it again.
+
+The code is in `voice/telegram.py`.
 
 ### Thinking before it answers
 
@@ -596,6 +721,7 @@ Each routine is a small file in `agent\data\routines`, which you can also edit b
 | `do` | Switch devices | A simple command for lights, plugs, fans or timers, carried out by the [rules](#reasoning-by-code-then-by-the-model) | "Turn off the kitchen lights and the office fan" |
 | `ask` | Ask the assistant | A request for the language model, which can use its tools. It speaks the answer | "What's the weather today, and is there anything on my calendar?" |
 | `say` | Say something | Words to say as they are | "Good morning. Time to get up." |
+| `brief` | Tell what's new | What is due, and news about the person's tasks, email and calendar. See [What's new](#whats-new) | Always `{"brief": "what's new"}` |
 
 **One `do` step can switch several devices,** also in different ways: "set the kitchen to 50 percent and turn off the gym lights".
 You don't need a step for each. Use the devices' exact names. If any part isn't understood, the routine isn't saved, and you are told
@@ -609,7 +735,7 @@ voice profile or a connected account. The web page can't know who is using it, s
 - **Code decides which routine you mean,** not the model. If a phrase is only nearly right, it asks "Did you mean...?".
 - **A step that fails** doesn't stop the others.
 - **"Undo that"** takes back all the lights and fans of a routine you just started, unless the model used a tool in it.
-- **At a set time,** devices are switched without a word. Only `ask` and `say` are spoken.
+- **At a set time,** devices are switched without a word. Only `ask`, `say` and `brief` are spoken.
 - **If the PC was asleep** or the assistant wasn't running, a routine that is more than 10 minutes late is skipped.
 - **A routine that reads email or the calendar** needs `person` if people have connected their own accounts, and reads only that
   person's. If you make it by talking, it is filled in for you.
@@ -744,9 +870,20 @@ The Settings page can change most of these, and [an Echo](#asking-an-echo) a few
 | `activity_days` | How many days the [activity log](#the-activity-log) is kept, from 0 to 90. 0 keeps nothing. 7 if you leave it out |
 | `activity_full_details` | `true` also logs what is private, to find out what went wrong. `false` if you leave it out |
 | `log_for_rules` | For developers: `true` lists the requests that no rule understood, to improve the rules. See [below](#privacy). `false` if you leave it out |
-| `research_minutes` | How long it may go on [looking something up](#looking-things-up) in the background, from 1 to 30 minutes. 5 if you leave it out |
+| `research_minutes` | How long it may go on [looking something up](#looking-things-up) in the background, from 1 to 30 minutes. Research for a task may take twice as long. 5 if you leave it out |
 | `thinking` | How long the model [thinks first](#thinking-before-it-answers): `none`, `low`, `medium` or `high`. `questions` is for when you ask something, `timed_routines` for routines at a set time |
+| `assistant` | For whom it [looks at email and the calendar](#whats-new), and when. See below |
 | `voices` | How [voice profiles](#voice-profiles) behave. See below |
+
+Inside `assistant`, all optional:
+
+| Setting | Usually | What it does |
+|---|---|---|
+| `people` | whoever has connected Google | Whose email and calendar it looks at. Use the switch on the Tasks page instead of changing it here |
+| `off` | nobody | Who has switched it off. It stays off for them |
+| `look_times` | 07:00, 13:00, 19:00 | One to six times a day |
+| `thinking` | `none` | How long the model thinks about each email. In our tests, more thinking took longer and wasn't better |
+| `message_window` | 09:00 to 21:30 | Between which times it sends you a message by itself, in the phone app or Telegram |
 
 Inside `voices`, all optional:
 
@@ -826,22 +963,29 @@ it is open and not muted, so let people know.
 Keys, sign-ins, `settings.json` and saved conversations stay in files that `.gitignore` leaves out. Check that before you
 share a copy.
 
-The [web page](#the-web-page) opens only on the PC that runs the assistant. Other devices on your network can't reach it. The same
+The [web page](#the-web-page) opens only on the PC that runs the assistant. Other devices on your network can't reach it. The
+[phone app](#phone-app) is a separate page, without settings and logs, and only for your own Tailscale network. The same
 goes for the model server, unless you start it with `start-server.ps1 -Network`, which lets other devices that have the
 key use it.
 
-The Hue key, the fans' keys, the task lists and the Google sign-in are encrypted for your Windows account. `api-key.txt`, `tavily-key.txt`,
+If you connect [Telegram](#telegram), what you ask there and what it answers passes through Telegram's servers.
+With the [phone app](#phone-app) it goes straight to your phone, encrypted. Its alerts pass through the push service of the phone's maker, encrypted too.
+
+The Hue key, the fans' keys, the task lists, the Google sign-in, the phone app's links and the Telegram bot's token are encrypted for your Windows account. `api-key.txt`, `tavily-key.txt`,
 the file you download from Google and the saved conversations in `agent/data/` are not encrypted.
 
 `agent/data/quick.jsonl` is a log of recent requests: the time, whether the rules or the model answered, and how long it
 took. It keeps your words only for requests that seem to be about devices or timers. It is there to help improve the rules, and you can delete it.
+
+`agent/data/assistant/unopened.jsonl` lists the websites that a search on the web couldn't open: the day, the site and the reason, at most 1,000 lines.
+It doesn't have your question or the address of the page.
 
 `agent/data/for-rules.jsonl` only exists if a developer sets `"log_for_rules": true` in `settings.json`. It lists each request that no rule understood: your words, which
 tools the model used with what, and how long it took. That shows which sentences are worth a rule. Requests about email or the calendar and those of
 an unknown voice are left out, but it is plain text and isn't deleted by itself, so leave it off for normal use.
 
 `agent/data/activity` has the [activity log](#the-activity-log): what was asked and how it was answered, for 7 days. It isn't encrypted. It
-leaves out what is private, unless you switch on full details. The [setup assistant](#the-setup-assistant) can read it, with the model on your
+leaves out what is private, apart from the answers to "what's new?", unless you switch on full details. The [setup assistant](#the-setup-assistant) can read it, with the model on your
 PC. What you say to the setup assistant on the page isn't saved. What you ask it on an Echo is kept like any other request there.
 
 ## Tests
@@ -853,12 +997,16 @@ tests/test_tts.py            run first: makes the spoken clips the others use
 tests/test_quick.py          the rules
 tests/test_tools.py          the tools; add "model" to test the model's choices
 tests/test_tasks.py          the task list and its page; add "model" to try ordinary sentences
+tests/test_looks.py          looking at email and the calendar, and "what's new?", with made-up emails
+tests/judge_emails.py        how well the model judges made-up emails
 tests/test_live.py           pronunciation
 tests/test_times.py          clock times written out for the voice
 tests/test_who.py            voice profiles and the history, without sound
 tests/test_routines.py       routines; add "model" to test making them by talking
 tests/test_listen.py         speech recognition and end of turn
 tests/test_echo.py talking   also: waiting, trouble, followup, alerts, two, nearest, learn, people, private, routines
+tests/test_phone.py          the phone app, with a made-up phone and Tailscale; add "--show" to look at it
+tests/test_telegram.py       Telegram, with a made-up one
 tests/test_admin.py          the web page: routines, activity, settings, voices, and who may use it
 tests/test_research.py       reading web pages, following links and the background; add "model" to try the model on made-up websites
 tests/test_helper.py         the setup assistant; add "model" to ask the model about a made-up log
@@ -866,7 +1014,7 @@ tests/test_helper_voice.py   the setup assistant on the Echos; add "model" to tr
 tests/test_server.py         talking on the web page
 ```
 
-`test_tools.py model`, `test_tasks.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `test_echo.py` and `test_server.py` need the model server running.
+`test_tools.py model`, `test_tasks.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `judge_emails.py`, `test_echo.py` and `test_server.py` need the model server running.
 
 ## About this project
 

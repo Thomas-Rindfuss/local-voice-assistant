@@ -22,6 +22,8 @@ LATE_S = 120  # say when it was due if it is this late
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 REPEATS = {"daily": "every day", "weekdays": "every weekday", "weekly": "every week"}
 _lock = threading.RLock()
+AWAY = ("Telegram", "Phone")  # places that aren't in the home, or may not be (voice/away.py)
+chat = ""  # whose request it is, if it came from one of those
 here = ""  # the name of the Echo the current request came from, set by the voice server
 
 
@@ -47,6 +49,8 @@ def _add(item: dict) -> bool:
         items = load()
         if len(items) >= MAX_ITEMS:
             return False
+        if chat:
+            item["chat"], item["via"] = chat, here  # it is sent there too
         item["id"] = max((i["id"] for i in items), default=0) + 1
         _save(items + [item])
         return True
@@ -55,6 +59,16 @@ def _add(item: dict) -> bool:
 def due(now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     return sorted((i for i in load() if i["at"] <= now), key=lambda i: i["at"])
+
+
+def mark(item: dict, how: str) -> None:
+    """How one that was set away from home went: "there" if it was sent there, or "home" if it can only be said at home."""
+    with _lock:
+        items = load()
+        for i in items:
+            if (i["id"], i["at"]) == (item["id"], item["at"]):
+                i["sent"] = how
+        _save(items)
 
 
 def finished(ids: set[int], now: float | None = None) -> None:
@@ -67,6 +81,7 @@ def finished(ids: set[int], now: float | None = None) -> None:
                 if not item.get("repeat"):
                     continue
                 item["at"] = _next(item["at"], item["repeat"], now)
+                item.pop("sent", None)
             kept.append(item)
         _save(kept)
 

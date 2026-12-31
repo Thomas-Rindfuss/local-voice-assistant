@@ -13,6 +13,10 @@
   "activity_full_details": false,
   "log_for_rules": false,
   "research_minutes": 5,
+  "assistant": {
+    "look_times": ["07:00", "13:00", "19:00"],
+    "message_window": ["09:00", "21:30"]
+  },
   "thinking": {
     "questions": "low",
     "timed_routines": "high"

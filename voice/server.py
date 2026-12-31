@@ -37,13 +37,18 @@ import google_tools
 import home_agent
 import helper
 import home_settings
+import judging
+import looks
 import speech
 import places
 import task_tools
 import tasks
 import tasks_page
+import phone
+import telegram
 import timers
 import weather
+import whats_new
 import who
 from activity import Activity, Entry, reads_private
 from guard import HIDDEN, LOOK_UP, OUTSIDE, REMOVED, SECRET
@@ -91,7 +96,7 @@ This request is one step of a routine that the user set up earlier. Nobody can a
 ASK_S = 90  # a step for the model fails after this long, even if the model has stopped answering altogether
 ROUTINE_S = 180  # a timed routine is cut short after this long, so that it can't keep the assistant busy
 
-speech.CLOCK_24 = home_settings.CLOCK_24
+speech.CLOCK_24, speech.DAY_FIRST = home_settings.CLOCK_24, bool(home_settings.HOME) and not judging._american()
 
 
 class Engines:
@@ -100,6 +105,7 @@ class Engines:
     helper = None  # the chat on the page, which stops when the model is needed here
     by_voice = None  # the setup assistant on the Echos
     looking = None  # looks things up on the web, and goes on in the background if that takes long
+    looks, heard = None, {}  # looks at email and the calendar at set times, and where something is being said -> what counts as told once it was heard to the end
     activity, entry, heard_as = None, None, {}  # the log, the request that is being answered, and Echo -> how alike the last voice was to each profile
 
     def __init__(self, session="voice"):
@@ -113,6 +119,10 @@ class Engines:
         self.session = session
         self.by_voice = ByVoice(self)
         self.looking = Looking(self, asker(home_agent.model_at(), home_agent.MODEL))
+        self.looks = looks.Looks(self, lambda text, form: asker(home_agent.model_at(), home_agent.MODEL, home_settings.ASSISTANT["thinking"], judging.PROMPT)(text, form),
+                                 looks.checker(home_agent.model_at(), home_agent.MODEL))
+        task_tools.look, task_tools.answered = self.looks.ask, self.looks.answered
+        self.heard = {}
         self.quick = None if os.environ.get("MUSE_QUICK") == "0" else Quick(home_agent.DATA, self.transcriber.favour)
         self.routines = Book(home_agent.DATA, lambda text: self.quick.alone(text) is not None) if self.quick else None
         self.agent = self.build(session)  # for the page, and for everyone while there are no voice profiles
@@ -152,6 +162,7 @@ class Engines:
         """Use what was just changed on the Settings page. The modules keep their own copy of these."""
         global GUEST_S
         voices, speech.CLOCK_24 = home_settings.VOICES, home_settings.CLOCK_24
+        speech.DAY_FIRST = bool(home_settings.HOME) and not judging._american()
         weather.HOME = places.HOME = home_settings.HOME
         places.EXACT = home_settings.EXACT
         who.SURE, who.OTHER = voices["match"], voices["mismatch"]
@@ -163,7 +174,7 @@ class Engines:
 
     def make_room(self):
         """The model is needed for someone who is waiting, or for a routine."""
-        for one in (self.helper, self.looking):
+        for one in (self.helper, self.looking, self.looks):
             if one:
                 one.step_aside()
 
@@ -175,7 +186,7 @@ class Engines:
         @tool
         def set_up_voice_profile() -> str:
             """Start learning the voice of the person who is speaking, so that they get their own conversation. Only when they ask for it."""
-            if not timers.here:
+            if not timers.here or timers.here in timers.AWAY:
                 return "This only works when they say it to an Echo. Tell them that."
             self.who.begin(timers.here)
             return "Started. Now say only this: What's your first name?"
@@ -241,7 +252,17 @@ class Engines:
             entry.trouble += f"It stopped with an error: {type(e).__name__}. "
             raise
         finally:
+            self.heard[place] = task_tools.take_heard()
             self.finish(entry, stop)
+
+    def told(self, place, heard=True, where=""):
+        """What was said there was heard to the end, or not. Only then it isn't new any more."""
+        said = self.heard.pop(place, [])
+        for who, what in said if heard else ():
+            try:
+                whats_new.told(who, what, where or place or "page")
+            except (tasks.Refused, OSError):
+                log.exception("what was told couldn't be written down")
 
     def finish(self, entry, stop):
         entry.stopped, entry.full = stop.is_set(), entry.full and home_settings.FULL_DETAILS  # it may have been switched off meanwhile
@@ -258,6 +279,7 @@ class Engines:
         """
         began, quick = time.perf_counter(), self.quick
         timers.here = place
+        task_tools.take_heard()  # left over from something that failed
         google_tools.asked_by(getattr(agent, "person", None), page=not place)
         self.use_tasks(getattr(agent, "person", None), page=not place)
         if quick:
@@ -416,6 +438,18 @@ class Engines:
                 continue
             elif kind == "say":
                 yield {"data": words.strip() + "\n"}
+            elif kind == "brief":
+                try:
+                    self.use_tasks(routine.get("person"), routine=True)
+                    text = await asyncio.to_thread(task_tools.briefing)
+                except tasks.Refused as e:
+                    text = str(e)
+                except Exception:
+                    log.exception("a step of a routine failed")
+                    text = "I couldn't look at what's new."
+                    yield {"trouble": "couldn't tell what's new. "}
+                entry.did([("get_update", {}, text)])
+                yield {"data": text + "\n"}
             else:
                 try:
                     async for event in self.ask_step(routine, words, stop, timed):
@@ -473,6 +507,7 @@ class Engines:
                         if not event.get("quiet"):
                             said += event.get("data", "")
                 finally:
+                    self.heard[f"routine {routine['name']}"] = task_tools.take_heard()
                     self.finish(entry, stop)
                 self.quick.remember([])  # nobody said it just now, so "undo that" can't mean it
         finally:
@@ -481,8 +516,12 @@ class Engines:
 
     async def tell_due(self, routine, alerts, said, trouble, calls):
         """Say what a timed routine found, once it is quiet."""
-        if said and await alerts.tell(routine, said) is None:
+        stopped = await alerts.tell(routine, said) if said else None
+        if said and stopped is None:
             trouble += "there was no Echo to say it on. "
+        where = [routine.get("speak_on") or ""] if isinstance(routine.get("speak_on") or "", str) else routine["speak_on"]
+        there = next((n for n in timers.AWAY if all(w.lower() == n.lower() for w in where)), "")  # only there, so a yes at home isn't about it
+        self.told(f"routine {routine['name']}", stopped is False, there)
         self.routines.ran(routine, trouble.strip())
         # So that "tell me more about that" works afterwards.
         person, known = routine.get("person"), self.who.known if self.who else ()
@@ -753,6 +792,7 @@ class Conversation:
         finally:
             sentences.put_nowait(None)
             await speaker
+        self.engines.told("", not stop.is_set())
         if not stop.is_set():
             await self.send(type="reply_end", turn=turn)
         elif self.engines.by_voice:
@@ -856,8 +896,10 @@ async def lifespan(app):
     teller = Alerts(app.state.engines.voice.rate, links, lambda: app.state.current, app.state.engines.quick)
     app.state.links, app.state.started, app.state.trying, app.state.voice_lock = links, time.time(), set(), asyncio.Lock()
     app.state.engines.helper = helper.Helper(app.state.engines, links)
+    app.state.telegram, app.state.phone = telegram.Telegram(app.state.engines), phone.Phone(app.state.engines)
+    app.state.telegram.phone, teller.away = app.state.phone, {"telegram": app.state.telegram, "phone": app.state.phone}
     app.state.engines.looking.alerts, app.state.engines.by_voice.state = teller, app.state
-    background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines))]
+    background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines)), asyncio.create_task(app.state.engines.looks.run()), asyncio.create_task(app.state.telegram.run()), asyncio.create_task(app.state.phone.run())]
     if app.state.engines.routines:
         background.append(asyncio.create_task(RoutineClock(app.state.engines, teller).run()))
     print(f"Ready: http://localhost:{PORT}  (close this window to stop)", flush=True)
@@ -875,6 +917,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 app.state.open_page = False
 app.include_router(helper.router)
 app.include_router(tasks_page.router)
+app.include_router(telegram.router)
+app.include_router(phone.router)
 app.include_router(admin.router)
 app.middleware("http")(admin.only_our_page(lambda: ORIGINS))
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])

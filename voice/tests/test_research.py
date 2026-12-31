@@ -6,6 +6,7 @@
 
 import asyncio
 import gzip
+import json
 import re
 import socket
 import ssl
@@ -27,10 +28,14 @@ home_settings.FILE = TEMP / "settings.json"
 home_settings.FULL_DETAILS = False  # whatever it is at home
 
 import research
+import tasks
 import web_pages
 import web_search
 
 failures = 0
+
+
+tasks.FOLDER = Path(tempfile.mkdtemp())  # never the real lists
 
 
 def report(name, ok, detail=""):
@@ -96,6 +101,36 @@ def the_addresses():
         web_pages._ask = real_ask
     finally:
         socket.getaddrinfo = real
+
+
+def a_pdf(words: str) -> bytes:
+    """A small PDF with one line of text."""
+    text = f"BT /F1 12 Tf 50 700 Td ({words}) Tj ET".encode()
+    parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>", b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+             b"<</Length %d>>stream\n%s\nendstream" % (len(text), text), b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, places = b"%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        places.append(len(out))
+        out += b"%d 0 obj%s\nendobj\n" % (n, part)
+    start = len(out)
+    return out + b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % p for p in places) + b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % start
+
+
+def the_pdfs():
+    real, limit = web_pages.fetch, web_pages.PDF_S
+    page = {"body": a_pdf("The filter of the R1 has to be changed every twelve months."), "kind": "application/pdf"}
+    web_pages.fetch = lambda url: (url, page["kind"], page["body"])
+    found = web_pages.read("https://maker.example/manual.pdf")
+    report("the text of a PDF", "every twelve months" in found["text"] and "page 1" in found["text"] and not found["links"], found)
+    page["kind"] = "application/octet-stream"
+    report("also if the site doesn't say that it is one", "every twelve months" in web_pages.read("https://maker.example/manual")["text"])
+    page["body"] = a_pdf("x")
+    report("a PDF without text", "pictures only" in why(web_pages.read, "https://maker.example/scan.pdf"))
+    page["body"] = b"%PDF-1.7 broken"
+    report("a broken PDF", "couldn't be read" in why(web_pages.read, "https://maker.example/broken.pdf"))
+    page["body"], web_pages.PDF_S, began = a_pdf("The filter of the R1 has to be changed every twelve months."), 0.01, time.monotonic()
+    report("one that takes too long is stopped", "couldn't be read" in why(web_pages.read, "https://maker.example/slow.pdf") and time.monotonic() - began < 5)
+    web_pages.fetch, web_pages.PDF_S = real, limit
 
 
 def the_connection():
@@ -288,6 +323,124 @@ def the_way():
     report("the result is marked as from strangers, and as not certain", "written by strangers" in said and "NOT a full answer" in said and "a.example" in said)
 
 
+def in_circles():
+    """The model sometimes thinks for ever. Then the step is done again without thinking."""
+    import openai
+    asked, stopped = [], []
+
+    class Stream:
+        def __init__(self, thoughts, answer):
+            self.parts = [None] * thoughts + [answer]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *given):
+            stopped.append(len(self.parts))
+
+        async def __aiter__(self):
+            while self.parts:
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=self.parts.pop(0)))])
+
+    class Client:
+        def __init__(self, **given):
+            self.chat = SimpleNamespace(completions=self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *given):
+            pass
+
+        async def create(self, **given):
+            asked.append(given["extra_body"])
+            return Stream(thoughts if "thinking_budget_tokens" not in given["extra_body"] else 0, '{"a": 1}')
+
+    real, openai.AsyncOpenAI = openai.AsyncOpenAI, Client
+    try:
+        ask, thoughts = research.asker({}, "m"), 200
+        report("a normal step is asked once", asyncio.run(ask("x", {})) == {"a": 1} and len(asked) == 1)
+        del asked[:], stopped[:]
+        thoughts = 9000
+        report("thinking in circles is cut off, and the step done without it", asyncio.run(ask("x", {})) == {"a": 1} and len(asked) == 2 and stopped[0] > 7000, (asked, stopped))
+    finally:
+        openai.AsyncOpenAI = real
+
+
+def price_lists():
+    ld = lambda x: f'<script type="application/ld+json">{x if isinstance(x, str) else json.dumps(x)}</script>'
+    group = {"@graph": [{"@type": "WebPage", "name": "x"}, {"@type": "ProductGroup", "name": "Desk", "hasVariant": [
+        {"@type": "Product", "name": "Desk, Small", "offers": {"@type": "Offer", "price": "1025.00", "priceCurrency": "USD", "availability": "https://schema.org/InStock"}},
+        {"@type": "Product", "name": "Desk, Large", "offers": [{"price": 2050, "priceCurrency": "USD", "availability": "http://schema.org/OutOfStock"}]}]}]}
+    found = web_pages.prices(ld(group))
+    report("the price of each size, also when it shows only after a click", found == "Desk, Small: 1025.00 USD, in stock\nDesk, Large: 2050.00 USD, sold out", found)
+    found = web_pages.prices('<script>var x = {"variants":[{"title":"Small","price":119900,"available":true},{"title":"King","price":205999,"available":false}]};</script>')
+    report("prices in cents", found == "Small: 1199.00, in stock\nKing: 2059.99, sold out", found)
+    found = web_pages.prices('{"productVariants":[{"title":"TXL","price":{"amount":1025.0,"currencyCode":"USD"}}]}')
+    report("prices with their currency", found == "TXL: 1025.00 USD", found)
+    broken = [ld("{oops"), ld([1, None, {"offers": 5}, {"@type": "Product", "name": "A", "offers": {"price": "free"}}]), '"variants": [{', '"variants":[{"price":true,"title":5}]', ld("[" * 5000), ""]
+    report("broken lists are left out", [web_pages.prices(b) for b in broken] in ([""] * 6, [""] * 3 + ["5: 1.00"] + [""] * 2), [web_pages.prices(b) for b in broken])
+    many = web_pages.prices(json.dumps({"variants": [{"title": f"Size {i}", "price": i} for i in range(1000)]}))
+    report("not more than fit", len(many.splitlines()) == web_pages.MOST_PRICES)
+
+
+def thorough():
+    """For a task it compares: several searches at once, and it may not answer after the first page."""
+    shops = {f"https://shop{i}.example/": f"<p>The desk costs {900 + i} dollars. {'Soft. ' * 40}</p>" for i in range(14)}
+    asked = []
+
+    def results(words):
+        asked.append(words)
+        n = len(asked) * 3
+        return [(f"https://shop{i % 14}.example/", f"Shop {i % 14}", "Desks") for i in range(n, n + 6)]
+
+    async def hasty(text, wanted):
+        if wanted is research.PLAN:
+            return {"searches": ["desk small buy", "desk price", "BED PRICE ", "desk in parts"]}
+        return form("answer", "A price", answer="Shop 1.") if wanted is research.STEP else {"answer": "Late.", "known": False}
+
+    opened = fake_web(shops, results)
+    job = research.Research("Where is the desk cheapest?", hasty, deep=True)
+    found = asyncio.run(job.run(60))
+    report("for a task it searches in several ways at once", len(asked) >= 4 and "Where is the desk cheapest?" in asked, asked)
+    report("and looks at ten different shops before it answers", found["answer"] == "Shop 1." and len(set(opened)) == research.DEEP_LEAST, opened)
+    del asked[:]
+    opened = fake_web(shops, results)
+    asyncio.run(research.Research("Where is the desk cheapest?", hasty).run(60))
+    report("a quick question stays quick", len(set(asked)) == 1 and not opened, (asked, opened))
+
+    async def no_plan(text, wanted):
+        if wanted is research.PLAN:
+            raise ValueError
+        return await hasty(text, wanted)
+
+    fake_web({"https://shop1.example/": shops["https://shop1.example/"]}, lambda w: [("https://shop1.example/", "Shop 1", "Desks")])
+    found = asyncio.run(research.Research("x", no_plan, deep=True).run(60))
+    report("without a plan, and with one page only, it still answers", found["answer"] == "Shop 1.", found)
+    fake_web(shops, lambda w: "The search service's limit has been reached for now.")
+    found = asyncio.run(research.Research("x", hasty, deep=True).run(60))
+    report("thorough, but without a search service: it says why", "limit" in found["answer"], found)
+
+    # Sites that don't let it in: they are named, with a link, and pages that are gone aren't.
+    sites = {**shops, "https://shop3.example/": "!the site doesn't allow it", "https://shop4.example/": "!the page isn't there"}
+    fake_web(sites, results)
+    job = research.Research("What do owners say about the desk?", hasty, deep=True)
+    asyncio.run(job.run(60))
+    kept = job.elsewhere()
+    report("a site that refuses is named with its link, one that is gone isn't", [e["link"] for e in kept[:-1]] == ["https://shop3.example/"] and "doesn't allow it" in kept[0]["text"], kept)
+    report("where people's experience counts, there is a link to search Reddit", kept[-1]["link"] == "https://www.reddit.com/search/?q=desk%20small%20buy", kept)
+    job.question = "What time does the shop close?"
+    report("and otherwise there isn't", not any("reddit" in e["link"] for e in job.elsewhere()), job.elsewhere())
+    said = research.in_words({"answer": "x", "known": True, "sites": [], "closed": ["shop3.example"]})
+    report("the model hears which sites were closed", "shop3.example" in said)
+    import looking
+    before, tasks.FOLDER = tasks.FOLDER, Path(tempfile.mkdtemp())
+    looking.remember_closed([("https://www.shop3.example/a?secret=1", "the site doesn't allow it")] * (looking.MOST_CLOSED + 5))
+    lines = (tasks.FOLDER / "unopened.jsonl").read_text(encoding="utf-8").splitlines()
+    report("the list of closed sites has the site and the reason only, and not without end", len(lines) == looking.MOST_CLOSED and json.loads(lines[-1]).keys() == {"at", "site", "why"} and "secret" not in lines[-1], lines[-1])
+    tasks.FOLDER = before
+
+
 # ---- in the background ----
 
 class Alerts:
@@ -375,7 +528,7 @@ async def the_background():
         await asyncio.sleep(0.1)
         if home.log:
             break
-    report("then it goes on, and the answer is said where they asked", look.alerts.told == [({"speak_on": "Kitchen", "page": False}, "Here's what I found about the firmware. It is 4.3. That's from maker.example.")], look.alerts.told)
+    report("then it goes on, and the answer is said where they asked", look.alerts.told == [({"speak_on": "Kitchen", "page": False, "person": "Ann"}, "Here's what I found about the firmware. It is 4.3. That's from maker.example.")], look.alerts.told)
     began = len(calls)
     again = await look.look("What's the newest firmware?", "the firmware")
     report("asked again, it is there at once", "It is 4.3." in again and len(calls) == began, again)
@@ -543,9 +696,13 @@ if __name__ == "__main__":
         the_model(sys.argv[-1] if sys.argv[-1] in home_settings.LEVELS else research.EFFORT)
     else:
         the_addresses()
+        the_pdfs()
         the_connection()
         the_pages()
         the_way()
+        in_circles()
+        price_lists()
+        thorough()
         asyncio.run(the_background())
         the_setting()
     print(f"\n{failures} failed")

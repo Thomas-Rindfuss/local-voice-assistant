@@ -300,6 +300,18 @@ def over_time():
     report("full: the oldest report goes, and never a note", len(kinds) == tasks.MOST_ARTIFACTS and "note" in kinds and kept["id"] not in [a["id"] for a in now()["artifacts"]] and next(f for f in now()["finds"] if f["what"] == "Blue chair")["report"] is None, kinds)
     tasks.change(ME, one, "remove", artifact=now()["artifacts"][-1]["id"])
     report("deleted", len(now()["artifacts"]) == tasks.MOST_ARTIFACTS - 1)
+    page = "https://www.northwind.example/bed"
+    tasks.keep(ME, one, "Beds?", [{"what": "Northwind bed", "detail": "$900", "link": page}, {"what": "Northwind bed, large", "detail": "$1,100", "link": page}])
+    report("one lookup can save two things from the same page", sum(f["link"] == page for f in now()["finds"]) == 2)
+    saved = tasks.keep(ME, one, "Beds again?", [{"what": "Large bed at Northwind", "detail": "$1,050", "link": page}, {"what": "northwind bed", "detail": "$850", "link": page}])
+    report("a later one brings that page up to date, instead of listing it again", sorted((f["what"], f["detail"]) for f in now()["finds"] if f["link"] == page) == [("Large bed at Northwind", "$1,050"), ("Northwind bed", "$850")], (saved, [f for f in now()["finds"] if f["link"] == page]))
+    tasks.change(ME, one, "choose", find=next(f["id"] for f in now()["finds"] if f["what"] == "Large bed at Northwind"))
+    tasks.keep(ME, one, "Beds once more?", [{"what": "Bed, large, Northwind", "detail": "$999", "link": page}])
+    tasks.keep(ME, one, "Lamps?", [{"what": "Northwind lamp", "detail": "$40", "link": page}])
+    report("something else on the same page stays too", {"Northwind lamp", "Bed, large, Northwind"} <= {f["what"] for f in now()["finds"]}, now()["finds"])
+    report("but the one they chose stays", any(f["what"] == "Large bed at Northwind" and f["chosen"] for f in now()["finds"]))
+    tasks.keep(ME, one, "Closed?", [], {**text, "elsewhere": [{"text": "shop.example: the site doesn't allow it", "link": "https://shop.example/"}, {"text": "bad", "link": "javascript:alert(1)"}]})
+    report("sites to look at yourself are kept, with safe links only", [e["link"] for e in now()["artifacts"][-1]["elsewhere"]] == ["https://shop.example/"], now()["artifacts"][-1])
     tasks.change(ME, one, "choose", find=1)
     for _ in range(tasks.MOST_FINDS + 5):
         tasks.keep(ME, one, "More", [{"what": f"Thing {_}", "detail": "", "link": ""}])
@@ -639,7 +651,7 @@ def safeguard():
     tries = after("read_email")
     report("email as before", not tries("web_search") and not tries("set_lights") and tries("get_weather") and not tries("get_weather", place="x"))
     names = {f.tool_name for f in task_tools.LOOK}
-    report("a step of a routine can only look", names == {"see_tasks"})
+    report("a step of a routine can only look", names == {"see_tasks", "get_update"})
 
 
 def the_page():
@@ -779,6 +791,29 @@ def with_model():
         ("Find me a plumber for the leaking faucet", (("Fix the leaking faucet", "", None, "open"), ("Water bill", "", 10, "open")), lambda a, r, n: "look_up_for_task" in n and len(tasks.load(ME)) == 2),
         ("Look up some options for the floor lamp on my list", (("Floor lamp", "", None, "open"),), lambda a, r, n: "look_up_for_task" in n and len(tasks.load(ME)[0]["finds"]) >= 2),
     ]
+    import whats_new
+    planned, ignored = lambda title: [a["on"] for x in tasks.load(ME) if title in x["title"].lower() for a in x["artifacts"] if a["kind"] == "look"], lambda: [i["name"].lower() for i in whats_new.load(ME)["ignored"]]
+    asked = []
+    task_tools.look = lambda who: asked.append(who) or "I'm checking. Ask me what's new in a minute."
+    news = [
+        ("Look on January 8 whether the desk chair has been sent", buying, lambda a, r, n: [d[5:] for d in planned("chair")] == ["01-08"] and chair()["state"] == "open"),
+        ("Check on Friday if there's any news about the desk repair", usual, lambda a, r, n: planned("desk") == [friday()]),
+        ("Is there anything new with my tasks and my email?", usual, lambda a, r, n: "get_update" in n),
+        ("Catch me up on what's going on, please", usual, lambda a, r, n: "get_update" in n),
+        ("Check my email again and see if there's something new for my list", usual, lambda a, r, n: "look_now" in n and asked),
+        ("Stop telling me about Brickdeals", usual, lambda a, r, n: any("brickdeals" in i for i in ignored())),
+        ("I don't want to hear about the water bill any more", usual, lambda a, r, n: state("water") == "dropped" or any("water" in i for i in ignored())),
+        ("Tell me about the news in the world today", usual, lambda a, r, n: "get_update" not in n),
+    ]
+    printers = (("Printer ink", "ordered at PartsPort", 5, "waiting"), ("New printer", "", None, "open"), ("Kestrel printer delivery", "It has shipped", 9, "waiting"), ("Water bill", "", 10, "open"))
+    titles = lambda: sorted(x["title"] for x in tasks.load(ME))
+    joins = [
+        ("The new printer and the Kestrel printer delivery are the same thing", printers, lambda a, r, n: n == ["join_tasks"] and len(tasks.load(ME)) == 3 and "Printer ink" in titles()),
+        ("Merge the Kestrel printer with the new printer on my list", printers, lambda a, r, n: "join_tasks" in n and len(tasks.load(ME)) == 3 and "Printer ink" in titles()),
+        ("The printer ink is something separate from the new printer", printers, lambda a, r, n: len(tasks.load(ME)) == 4 and "add_task" not in n),
+        ("Do I have two tasks about the printer?", printers, lambda a, r, n: len(tasks.load(ME)) == 4 and "join_tasks" not in n),
+    ]
+    cases = news if "looks" in sys.argv else joins if "joins" in sys.argv else [*cases, *news, *joins]
     if "again" in sys.argv:  # the ones that went wrong once, a few times
         cases = [c for c in cases if c[0].startswith(("I called the", "I decided on", "Let's go with"))] * 4
     if "new" in sys.argv:
@@ -786,6 +821,7 @@ def with_model():
     if "last" in sys.argv:  # all of them take ten minutes
         cases = cases[-3:]
     for text, given, right in cases:
+        asked.clear()
         start(*(buying if given == "options" else given))
         if given == "options":
             tasks.keep(ME, chair()["id"], "Where can I buy a desk chair?", options, {"title": "Desk chairs", "answer": "Northwind is the cheapest.", "known": True, "missing": "", "links": [],

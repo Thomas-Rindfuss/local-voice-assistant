@@ -3,6 +3,23 @@
 What you would notice when using or setting up the assistant, newest first. The full list is in the
 [commits](https://github.com/Thomas-Rindfuss/local-voice-assistant/commits/main).
 
+## 31 December 2026
+
+- **Phone app (experimental):** put the assistant on your phone's Home Screen. It has your tasks, its questions with buttons, and the chat, typed or spoken, also away from home. Alerts only say that something needs you, unless you choose otherwise.
+  It needs Tailscale, which is free for personal use. Off until you link a phone on the Settings page. See [Phone app](README.md#phone-app).
+- **Telegram (experimental):** ask questions from your phone, typed or as a voice message, and see your tasks with buttons for Done, Later and Drop. If you have connected Google, it also sends you a message when a task is due,
+  and asks "Has it arrived?" with a button for each answer. Off until you connect a bot of your own on the Settings page. See [Telegram](README.md#telegram).
+- **"What's new?" (experimental):** it tells you what is due and what changed in your tasks. If you have connected Google, it also looks at your email and calendar three times a day,
+  adds what matters to your tasks, and tells you when you ask or in a routine. You can switch that off on the Tasks page. See [What's new](README.md#whats-new).
+- **Better research for tasks:** it searches in several ways, compares at least ten websites where it can, and reads the price of each size.
+  A repeated search updates the options that are saved already, and pages that wouldn't open are listed with a link. See [Looking things up](README.md#looking-things-up).
+- **"Are they the same thing?":** if two tasks may be one, such as something you planned to buy and its order, "what's new?" ends with that question. Say "yes" and they become one task,
+  or "no" and it doesn't ask again. "Separate them again" takes it back.
+- **"Has it arrived?":** some shops and delivery companies never say so. The day after a delivery was expected, "what's new?" asks. A "yes" finishes the task, and after a "no" it asks again a few days later.
+- **Numbers that you can follow:** dates and amounts are spoken in words ("January first, twenty twenty-seven", "forty-five dollars and ninety-eight cents"), and "what's new?" says only the end of a long tracking number.
+- **Look again on a day:** "look on January 8 whether the chair has been sent".
+- **The history of a task is easier to read:** a heading for each step, and a click opens the rest.
+
 ## 30 December 2026
 
 - **Tasks remember how things stand (experimental):** say "I ordered the desk chair, it comes on January 8", and later ask "what's happening with the chair?" Each task

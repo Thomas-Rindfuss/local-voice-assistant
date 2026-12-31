@@ -31,9 +31,19 @@ def chime(rate):
     return (out * 32767).astype("<i2").tobytes()
 
 
+def is_away(name):
+    """Whether it is a place outside the home, such as the phone app."""
+    return name.lower() in {n.lower() for n in timers.AWAY}
+
+
+async def nobody():
+    return None
+
+
 class Alerts:
     def __init__(self, rate, echos=(), page=lambda: None, quick=None):
         self.sound, self.echos, self.page, self.quick = chime(rate), echos, page, quick
+        self.away = {}  # "telegram" and "phone" -> how to send something there (away.py). Set by the server
         self.tries = {}  # timer or reminder id: how often it was sent without being confirmed
 
     async def run(self):
@@ -50,6 +60,10 @@ class Alerts:
         if old := {i["id"] for i in items if now - i["at"] > timers.FORGET_S}:
             timers.finished(old)
         items = [i for i in items if i["id"] not in old]
+        if self.away:  # what was set there goes there first, in its own time (away.py), and a reminder is said at home too
+            if there := {i["id"] for i in items if i.get("sent") == "there" and (i["kind"] == "timer" or not self.targets(i))}:
+                self.finished(there)
+            items = [i for i in items if i["id"] not in there and (not i.get("chat") or i.get("sent"))]
         if not items:
             return
         first = items[0]
@@ -82,6 +96,19 @@ class Alerts:
 
     async def tell(self, routine, text):
         """Say what a timed routine has to say, or what was looked up, once it is quiet. None if there was no chance to."""
+        where = routine.get("speak_on")
+        names = [where] if isinstance(where, str) else list(where or ())
+        far, rest = [n for n in names if is_away(n)], [n for n in names if not is_away(n)]
+        if not far:
+            return await self.tell_here(routine, text)
+        heard, *sent = await asyncio.gather(self.tell_here({**routine, "speak_on": rest}, text) if rest else nobody(), *(self.send(n, routine, text) for n in far))
+        return False if heard is None and any(sent) else heard
+
+    async def send(self, name, routine, text) -> bool:
+        way = self.away.get(name.lower())
+        return bool(way) and await way.send_to(routine.get("person"), text, TELL_S)
+
+    async def tell_here(self, routine, text):
         item, end, tries = {"kind": "routine", "speak_on": routine.get("speak_on"), "page": routine.get("page")}, time.monotonic() + TELL_S, 0
         while time.monotonic() < end and tries < MAX_TRIES:
             if self.targets(item) and await self.quiet(item):

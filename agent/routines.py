@@ -20,6 +20,7 @@ Only name and steps are needed. A step is one of:
     do    a command that the rules in quick.py understand
     ask   a request for the language model
     say   words to say as they are
+    brief tells what is new, as if they had asked "what's new?", for the person of the routine. Its words don't matter
 days is "daily", "weekdays", "weekends" or a list of days. speak_on is an Echo's name, a list of names, or "all".
 person: only this person's voice can start or change it. "on": false switches it off for now.
 
@@ -41,7 +42,8 @@ import timers
 from history import key_of
 from quick import tidy
 
-KINDS = {"do": "", "ask": "ask the assistant: ", "say": "say: "}
+KINDS = {"do": "", "ask": "ask the assistant: ", "say": "say: ", "brief": "tell what's new"}
+BRIEF = "what's new"  # what a brief step has as its words
 FIELDS = {"name", "description", "phrases", "time", "days", "speak_on", "person", "on", "steps"}
 MAX_STEPS, MAX_ROUTINES = 20, 100
 LATE_S = 600  # a routine that is later than this, because the PC was asleep, is skipped
@@ -118,8 +120,8 @@ def problem(routine) -> str:
         return f"it needs between 1 and {MAX_STEPS} steps"
     for number, step in enumerate(steps, 1):
         if not (isinstance(step, dict) and len(step) == 1 and set(step) <= set(KINDS)
-                and all(isinstance(v, str) and v.strip() for v in step.values())):
-            return f'step {number} should be one of {{"do": "..."}}, {{"ask": "..."}} or {{"say": "..."}}'
+                and all(isinstance(v, str) and (v.strip() or k == "brief") for k, v in step.items())):
+            return f'step {number} should be one of {{"do": "..."}}, {{"ask": "..."}}, {{"say": "..."}} or {{"brief": "what\'s new"}}'
     return ""
 
 
@@ -142,7 +144,7 @@ def describe(routine: dict) -> str:
     starts = [when(routine)] if routine.get("time") else []
     if phrases := phrases_of(routine):
         starts.append("when someone says " + _listed((f'"{p}"' for p in phrases), "or"))
-    steps = _listed((KINDS[kind] + words.strip().rstrip(".") for step in routine["steps"] for kind, words in step.items()), "then")
+    steps = _listed((KINDS[kind] + (words.strip().rstrip(".") if kind != "brief" else "") for step in routine["steps"] for kind, words in step.items()), "then")
     text = f"{routine['name']} runs {' and '.join(starts)}. It does this: {steps}."
     if routine.get("speak_on"):
         where = routine["speak_on"]
@@ -295,6 +297,17 @@ class Book:
             self._keep_state()
         return [r for _, r in sorted(found, key=lambda f: f[0])]
 
+    def soon(self, seconds: float, now: datetime | None = None) -> list[dict]:
+        """The routines with a briefing that start within this time."""
+        now = now or datetime.now()
+        found = []
+        for _, r in self.all():
+            if r.get("time") and r.get("on") is not False and any("brief" in step for step in r["steps"]):
+                for day in (now.date(), now.date() + timedelta(days=1)):
+                    if day.weekday() in days_of(r) and 0 < (datetime.combine(day, datetime.strptime(r["time"], "%H:%M").time()) - now).total_seconds() <= seconds:
+                        found.append(r)
+        return found
+
     def ran(self, routine: dict, trouble: str = ""):
         self.state.setdefault("ran", {})[routine["name"]] = [time.time(), trouble[:300]]
         self._keep_state()
@@ -368,6 +381,9 @@ class Book:
         if steps is not None:
             new["steps"] = []
             for step in filter(None, map(str.strip, steps)):
+                if re.match(r"brief\b", step, re.I):
+                    new["steps"].append({"brief": BRIEF})
+                    continue
                 m = re.match(r"(do|ask|say)\s*:\s*(.+)", step, re.I | re.S)
                 kind, words = (m[1].lower(), m[2]) if m else ("do" if self.understood(step) else "ask", step)
                 new["steps"].append({kind: words})
@@ -422,8 +438,8 @@ class Book:
                 days: "daily", "weekdays", "weekends", or days with commas between them, such as "monday, friday"
                 steps: All the steps in order, each starting with "do: " for a simple command for lights, fans or timers, such as
                     "do: turn off the kitchen lights", "ask: " for something that needs thinking, email, the calendar or the weather,
-                    or "say: " for words to say. This replaces the old steps
-                speak_on: The Echo that a timed routine speaks on, or "all"
+                    "say: " for words to say, or "brief" to tell them what is new: what is due, and news from their tasks, email and calendar. This replaces the old steps
+                speak_on: The Echo that a timed routine speaks on, or "all", or "Phone" or "Telegram" to send it to them there
                 new_name: Only to give it another name
                 switched_on: False to switch it off for now, True to switch it on again
                 delete: True to delete it
@@ -452,6 +468,10 @@ class Book:
                     return str(e)
                 if owner := google_tools.reader():
                     new["person"] = owner
+            if not new.get("person") and person and any("brief" in s for s in new["steps"]):
+                new["person"] = person  # it tells what is on their list
+            if not new.get("person") and person and any(n.lower() in str(new.get("speak_on", "")).lower() for n in timers.AWAY):
+                new["person"] = person  # it goes to their chat
             if wrong := self.wrong(new, file):
                 return f"Not saved: {wrong}"
             self.offers[timers.here] = ("save", new, file, time.monotonic())

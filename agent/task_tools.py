@@ -6,18 +6,40 @@ before each request (see use()), never by the model.
 
 import re
 import threading
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 
 from strands import tool
 
+import home_settings
 import tasks
+import timers
+import whats_new
 from guard import FROM_OUTSIDE
 from history import _words
 
 MOST_SAID = 12  # tasks in one answer
 SMALL = set("a an the my our your i to of for in on at and or is it that this one thing task item todo do list from about with me we please".split())
 _asked = {"list": tasks.HOME, "why": ""}  # whose list the current request may use, or why none, in words for the user. Requests are handled one at a time
+
+
+answered = lambda who: set()  # the email conversations that they answered lately. Set by the voice server, like the next one
+look = lambda who: "That only works while the voice server runs."
+_heard = []  # (whose list, what counts as told once this reply was heard), of the present request
+
+
+def take_heard() -> list:
+    found, _heard[:] = _heard[:], []
+    return found
+
+
+def _plain(task: dict) -> str:
+    """The task after a change, without a stranger's words, so that the same request can go on changing things."""
+    return tasks.describe({**task, "now": ""} if tasks.outside(task) else task)
+
+
+def _marked(text: str, shown: list[dict]) -> str:
+    return text + (f" {FROM_OUTSIDE}" if any(tasks.outside(t) and t["now"] for t in shown) else "")
 
 
 def use(who: str | None, why="") -> None:
@@ -114,13 +136,13 @@ def add_task(title: str, due: str = "", note: str = "", waiting: bool = False, e
         _coming(day)
         same = next((t for t in tasks.load(who) if t["state"] not in tasks.CLOSED and t["title"].lower() == " ".join(title.split()).strip(" .").lower()), None)
         if same:
-            old = same["now"]
+            old = "" if tasks.outside(same) else same["now"]  # an email's words don't become theirs. They stay in the history
             new = {**({"due": day} if day else {}), **({"note": f"{old.rstrip('.')}. {note}" if old else note} if note.strip() and note.strip().lower() not in old.lower() else {}),
                    **({"state": "waiting"} if waiting and same["state"] == "open" else {}),
                    **({"expected": expected} if day and expected.strip() else {})}
             if not new:
-                return f"It is already on the list: {tasks.describe(same)}."
-            return f"It was already on the list, and is updated: {tasks.describe(tasks.change(who, same['id'], 'edit', **new))}."
+                return f"It is already on the list: {_plain(same)}."
+            return f"It was already on the list, and is updated: {_plain(tasks.change(who, same['id'], 'edit', **new))}."
         return f"Added to the task list: {tasks.describe(tasks.add(who, title, note, day, 'waiting' if waiting else 'open', expected=expected if day else ''))}."
 
     return _safely(work)
@@ -147,7 +169,7 @@ def see_tasks(about: str = "", days: int = 0, closed: bool = False, options: boo
                 return "There is nothing about that on the list."
             going = [t for t in found if t["state"] not in tasks.CLOSED] or found  # not last month's water bill, if there is a new one
             if len(going) > 3 or not sure:
-                return ("" if sure else "Nothing fits exactly. The nearest: ") + "; ".join(tasks.describe(t) for t in going[:5]) + "."
+                return _marked(("" if sure else "Nothing fits exactly. The nearest: ") + "; ".join(tasks.describe(t) for t in going[:5]) + ".", going[:5])
             if report.strip():
                 said = [_report(t, report) for t in going if t["artifacts"] or len(going) == 1]
                 return ("\n".join(words for words, _ in said)[:6000] + (f" {FROM_OUTSIDE}" if any(outside for _, outside in said) else "")) if said else "Nothing is kept with those tasks."
@@ -155,14 +177,14 @@ def see_tasks(about: str = "", days: int = 0, closed: bool = False, options: boo
             return " ".join(words for words, _ in told) + (f" {FROM_OUTSIDE}" if any(outside for _, outside in told) else "")
         if closed:
             done = sorted((t for t in items if t["state"] in tasks.CLOSED), key=lambda t: t["closed"] or "", reverse=True)[:MOST_SAID]
-            return "Closed lately: " + "; ".join(tasks.describe(t) for t in done) + "." if done else "Nothing was finished or dropped lately."
-        return listing(items, days)
+            return _marked("Closed lately: " + "; ".join(tasks.describe(t) for t in done) + ".", done) if done else "Nothing was finished or dropped lately."
+        return _marked(listing(items, days), [t for t in items if t["state"] in tasks.ACTIVE])
 
     return _safely(work)
 
 
 @tool
-def update_task(which: str, now: str = "", day: str = "", expected: str = "", waiting: bool = False, number: str = "", choice: str = "", keep_note: str = "") -> str:
+def update_task(which: str, now: str = "", day: str = "", expected: str = "", waiting: bool = False, number: str = "", choice: str = "", keep_note: str = "", look_on: str = "") -> str:
     """Write down what is new about a task on the user's list that isn't finished yet, so that it knows how things stand: it was ordered,
     somebody promised something, an offer came in, there is an order number, or they decided on one of the saved options.
     Code finds the task from the words. Only for what the user just told you. For something that isn't on the list yet, use add_task.
@@ -176,6 +198,7 @@ def update_task(which: str, now: str = "", day: str = "", expected: str = "", wa
         number: An order, booking or case number
         choice: The saved option they decided on: its number in the list, such as "2", or its name
         keep_note: Something of their own to keep with the task that isn't how it stands, such as measurements or a phone number
+        look_on: Only if they ask you to look or check on a certain day whether there is news, as in "see on January 8 whether it came": that day. You then look in their email that day and tell them
     """
     def work():
         who, given = _whose(), {}
@@ -201,20 +224,25 @@ def update_task(which: str, now: str = "", day: str = "", expected: str = "", wa
             given["choose"] = option["id"]
         if keep_note.strip():
             given["keep_note"] = keep_note  # with the rest, so that all of it is saved or nothing
+        if look_on.strip():
+            given["look"] = {"title": f"is there news about {task['title']}?", "on": str(_coming(_date(look_on, "you should look", end=False)))}
         if not given:
             raise tasks.Refused("say what is new.")
         was, new = task["rev"], task
         if given:
             new = tasks.change(who, task["id"], "edit", **given)
         chosen = f" Chosen: {option['what']}." + (f" {FROM_OUTSIDE}" if option["outside"] else "") if option else ""
-        return f"{'Done' if new['rev'] > was else 'It was like that already'}: {tasks.describe(new)}.{chosen}"
+        later = f" You will look on {tasks.timers.day_name(date.fromisoformat(given['look']['on']))}, and they hear about it when they ask what's new." if "look" in given else ""
+        if later and who not in home_settings.ASSISTANT["people"]:
+            later += " But tell them that this only happens once a Google account is connected and the looks are switched on, on the Tasks page."
+        return f"{'Done' if new['rev'] > was else 'It was like that already'}: {_plain(new)}.{later}{chosen}"
 
     return _safely(work)
 
 
 def _report(task: dict, words: str) -> tuple[str, bool]:
     """What the report or note says that is meant, and whether a stranger wrote it."""
-    kept, wanted = task["artifacts"], _words(words) - SMALL - {"report", "note", "last", "latest", "research"}
+    kept, wanted = [a for a in task["artifacts"] if a["kind"] != "look"], _words(words) - SMALL - {"report", "note", "last", "latest", "research"}
     if not kept:
         return f"No report or note is kept with {task['title']}.", False
     fits = {a["id"]: len(wanted & _words(" ".join([a["title"], a.get("question", ""), a.get("text", ""), *(p["text"] for p in a.get("points", []))]))) for a in kept}
@@ -321,7 +349,96 @@ def change_task(which: str, action: str, day: str = "", title: str = "", note: s
         if what in ("edit", "later") and task["state"] in tasks.CLOSED:
             return f"Nothing changed: {task['title']} is closed. Ask whether to put it back first."
         new = tasks.change(who, task["id"], "edit", **given, **({} if what == "edit" else {"state": what}))
-        return f"{'Done' if new['rev'] > was else 'It was like that already'}: {tasks.describe(new)}."
+        return f"{'Done' if new['rev'] > was else 'It was like that already'}: {_plain(new)}."
+
+    return _safely(work)
+
+
+def briefing() -> str:
+    """For a step of a routine. In the morning with today's calendar."""
+    return whats_new_for_them(day=datetime.now().hour < 12)
+
+
+def whats_new_for_them(more=False, day=False) -> str:
+    """What to say, for the tool, the rule and a routine's briefing."""
+    who = _whose()
+    text, heard = whats_new.update(who, more, day, lambda: answered(who))
+    if text == "Nothing new." and who not in home_settings.ASSISTANT["people"]:
+        text = "Nothing new on your task list."
+    _heard.append((who, heard))
+    return text
+
+
+@tool
+def get_update(more: bool = False, calendar: bool = False) -> str:
+    """What is new for the user: what is due now, changes to their tasks, news from their email and calendar that came in by itself.
+    Use it for "what's new?", "what did I miss?", "do I need to do anything today?" and "give me a briefing". It is quick, because it was looked up before.
+
+    Args:
+        more: True only right after you told what is new and they want the rest too
+        calendar: True to hear today's calendar as well, such as in a morning briefing
+    """
+    def work():
+        text = whats_new_for_them(more, calendar)
+        return f"Say this, in this order, leaving nothing out: {text} {FROM_OUTSIDE}"
+
+    return _safely(work)
+
+
+@tool
+def look_now() -> str:
+    """Look for new email and calendar changes now, in the background, instead of waiting for the next set time. Only if they ask you to check again,
+    such as "check my email for updates again". To read or summarize emails for them, use check_email instead."""
+    return _safely(lambda: f"Tell the user this: {look(_whose())}")
+
+
+@tool
+def change_ignored(what: str, resume: bool = False) -> str:
+    """Stop telling the user about a sender or subject in "what's new", or start again. Only when they say so themselves, as in "stop telling me about Brickdeals".
+    It doesn't change their email, and tasks that are there stay.
+
+    Args:
+        what: The shop, person or subject, in one to four words
+        resume: True to hear about it again
+    """
+    def work():
+        who = _whose()
+        try:
+            if resume:
+                gone = whats_new.heed(who, what)
+                return f"Done: they hear about {', '.join(gone)} again." if gone else "It wasn't being ignored."
+            return f"Done: nothing new about {what.strip()} is told any more. They can take it back at any time." if whats_new.ignore(who, what) else "It is ignored already."
+        except whats_new.Unreadable:
+            raise tasks.Refused("the notes about their email can't be read. The Tasks page can start them over.") from None
+
+    return _safely(work)
+
+
+@tool
+def join_tasks(one: str, other: str = "", apart: bool = False, take_back: bool = False) -> str:
+    """Two tasks on the user's list are one and the same thing: make them one task, with all that both know. Only when the user says so, or says yes when asked.
+    Nothing is lost, and it can be taken back.
+
+    Args:
+        one: The first task, in the user's words or by its title
+        other: The second one
+        apart: True if they say that the two are different things, so that you don't ask again
+        take_back: True to separate two that were joined, as in "that was wrong, separate them again". one is then the joined task
+    """
+    def work():
+        who, first = _whose(), _one(_whose(), one, closed=False)
+        if take_back:
+            return f"Done: {' and '.join(_plain(t) for t in tasks.split(who, first['id']))} are separate again."
+        if not other.strip():
+            raise tasks.Refused("say which two tasks.")
+        items = [t for t in tasks.load(who) if t["id"] != first["id"] and t["state"] not in tasks.CLOSED]
+        found, sure = find(items, other)
+        if not sure or len(found) != 1:
+            raise tasks.Refused("it isn't clear which the second one is. Ask. These are a little like it: " + ("; ".join(_name(t) for t in found[:5]) or "none") + ".")
+        if apart:
+            tasks.keep_apart(who, first["id"], found[0]["id"])
+            return "Done: they stay two tasks, and you won't ask again."
+        return f"Done: they are one task now: {_plain(tasks.join(who, first['id'], found[0]['id']))}. They can say \"separate them again\"."
 
     return _safely(work)
 
@@ -349,6 +466,8 @@ _LIST = r"(?:(?:my |our |the )?(?:to[- ]?do|task)s? list|(?:my|our) (?:tasks|to[
 _ADD = re.compile(rf"(?:please )?(?:add|put) (?P<what>.{{3,80}}?) (?:to|on|onto|in) {_LIST}(?: please)?", re.I)
 _SEE = re.compile(rf"(?:please )?(?:(?:what(?:'s| is| are|s)|read(?: me)?|show me|tell me|list)(?: (?:on|in))? {_LIST}|do i have any (?:tasks|to[- ]?dos))(?: please)?", re.I)
 # Not "finished": "the milk is finished" means that there is none left
+_NEW = re.compile(r"(?:(?:hey|ok(?:ay)?|so),? )?(?:please )?(?:what(?:'s| is|s) new(?: (?:today|for me|for me today))?|what(?:'s| is| has|s) changed|(?:is there |do i have )?anything new(?: for me| today)?|what did i miss|give me (?:my|a|an|the) (?:update|briefing)|"
+                  r"brief me|any updates(?: for me)?)(?: please)?", re.I)
 _DONE = re.compile(r"(?:ok(?:ay)?,? |please )?(?:(?P<a>.{2,80}?)(?:'s| is| are| has been| have been)(?: all| now| already)? (?P<how>done|paid|taken care of)(?: now| already)?|"
                    r"(?:mark|check|tick|cross) (?:off )?(?P<b>.{2,80}?)(?:(?: is)?(?: as)? (?P<so>done|finished|completed?|paid)| (?P<off>off))(?: (?:on|from|off)? ?" + _LIST + r")?)(?: please)?", re.I)
 _VERBS = {"get", "buy", "pay", "clean", "wash", "fix", "renew", "order", "do"}  # "the milk" is "Get milk", but "the bill" isn't "Dispute the bill", and "the car is done" isn't "Pick up the car"
@@ -363,12 +482,20 @@ _MORE = re.compile(r"[\d,;]|\b(?:and|then|by|due|until|on|in|at|before|after|tod
                    *tasks.ORDINALS]) + r")\b", re.I)
 
 
+def answer(text: str) -> tuple | None:
+    """("reply", how, about) if this answers the question whether two tasks are the same, or whether something has arrived."""
+    found = whats_new.reply_to(_asked["list"], text, timers.here) if _asked["list"] else None
+    return found and ("reply", *found)
+
+
 def parse(text: str) -> tuple | None:
-    """("add", title), ("done", title) or ("see",), or None to leave it to the model."""
+    """("add", title), ("done", title), ("see",) or ("new",), or None to leave it to the model."""
     asked = "?" in text
     text = " ".join(text.replace("’", "'").split()).strip(" .!?,")
     if _SEE.fullmatch(text):
         return ("see",)
+    if _NEW.fullmatch(text):
+        return ("new",)
     if (m := _ADD.fullmatch(text)) and not _MORE.search(m["what"]):
         return "add", m["what"]
     if (m := _DONE.fullmatch(text)) and not asked and not (m["off"] and (text.lower().lstrip().startswith("mark") or m["b"].endswith((" is", " are")))) and (title := _finished(m["a"] or m["b"], m["how"] or m["so"] or "")):
@@ -399,10 +526,22 @@ def _finished(words: str, how="") -> str | None:
 def run(action: tuple) -> tuple[str, dict, str, str]:
     """(tool, what it was given, its result, what to say)."""
     if not _asked["list"]:
-        return "see_tasks" if action[0] == "see" else "add_task", {}, f"Nothing changed: {_asked['why']}", _asked["why"]
+        return {"see": "see_tasks", "new": "get_update"}.get(action[0], "add_task"), {}, f"Nothing changed: {_asked['why']}", _asked["why"]
+    if action[0] == "reply":
+        try:
+            result = whats_new.settle(_asked["list"], *action[1:])
+        except (tasks.Refused, whats_new.Unreadable) as e:
+            result = f"Sorry, that didn't work: {e}" if str(e) else "Sorry, that didn't work."
+        return "change_task" if action[1] in ("arrived", "not yet") else "join_tasks", {"answer": action[1]}, result, result
     if action[0] == "see":
         result = see_tasks()
-        return "see_tasks", {}, result, result.removeprefix("Nothing changed: ")
+        return "see_tasks", {}, result, result.removeprefix("Nothing changed: ").replace(f" {FROM_OUTSIDE}", "")
+    if action[0] == "new":
+        try:
+            result = whats_new_for_them()
+        except tasks.Refused as e:
+            result = str(e)
+        return "get_update", {}, result, result
     if action[0] == "done":
         result = change_task(which=action[1], action="done")
         return "change_task", {"which": action[1], "action": "done"}, result, f"{action[1]} is marked done." if result.startswith("Done") else result.removeprefix("Nothing changed: ")
@@ -412,5 +551,5 @@ def run(action: tuple) -> tuple[str, dict, str, str]:
         f"{title} is on your list already." if result.startswith("It is already") else result.removeprefix("Nothing changed: ")
 
 
-TOOLS = [add_task, see_tasks, update_task, change_task]
-LOOK = [see_tasks]  # for a step of a routine
+TOOLS = [add_task, see_tasks, update_task, change_task, get_update, look_now, change_ignored, join_tasks]
+LOOK = [see_tasks, get_update]  # for a step of a routine

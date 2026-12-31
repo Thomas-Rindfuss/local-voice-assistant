@@ -9,14 +9,17 @@ What is still running when the server stops is lost.
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import time
+from datetime import date
 
 import home_settings
 import research
 import task_tools
 import tasks
+import web_pages
 from activity import Entry, reads_private
 from guard import LOOK_UP
 from strands import tool
@@ -25,9 +28,22 @@ WAIT_S = 15  # how long a spoken question waits for the answer
 ROUTINE_WAIT_S = 45  # and a step of a routine, where nobody stands waiting
 MOST = 3  # in the background at once
 FAILED = "The research stopped with an error."
+MOST_CLOSED = 1000  # lines in the list of sites that wouldn't open
 FRESH_S = 600  # the same question again within this time gets the answer that was found
 
 log = logging.getLogger("voice.looking")
+
+
+def remember_closed(pages: list) -> None:
+    """Lists the sites that wouldn't open, with the reason, to see later what the reader lacks. On this PC only, without the question or the address of the page."""
+    file = tasks.FOLDER / "unopened.jsonl"
+    try:
+        tasks.FOLDER.mkdir(parents=True, exist_ok=True)
+        lines = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+        lines += [json.dumps({"at": str(date.today()), "site": web_pages.site(url), "why": why}) for url, why in pages]
+        file.write_text("\n".join(lines[-MOST_CLOSED:]) + "\n", encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        log.warning("the list of sites that wouldn't open couldn't be written: %s", e)
 
 
 def same(one: str, other: str) -> bool:
@@ -92,7 +108,10 @@ class Looking:
 
     async def work(self, job) -> dict:
         """The research, and if it is for a task, saving what it found there."""
-        found = await job.research.run(home_settings.RESEARCH_MINUTES * 60 - (research.WRAP_S if job.keep else 0))  # saving takes a step more
+        found = await job.research.run(home_settings.RESEARCH_MINUTES * 60 * research.DEEP_TIME - research.WRAP_S if job.keep else home_settings.RESEARCH_MINUTES * 60)  # saving takes a step more
+        if closed := job.research.unopened():
+            remember_closed(closed)
+            found["closed"] = list(dict.fromkeys(web_pages.site(url) for url, why in closed if why not in research.GONE))[:5]
         if job.keep:
             who, task = job.keep
             options, report = await job.research.write_up(found)
@@ -119,7 +138,7 @@ class Looking:
             return "Something is being looked up for this task already."
         job = Job(question, task["title"], Asked(asyncio.Event(), page=True))
         job.live, job.quiet, job.keep = False, True, (who, task)
-        job.research = research.Research(question, lambda text, form: self.step(job, text, form))
+        job.research = research.Research(question, lambda text, form: self.step(job, text, form), deep=True)
         job.entry = Entry(question, "", None, "", by="later", full=home_settings.FULL_DETAILS)
         self.jobs.append(job)
         job.task = asyncio.create_task(self.work(job))
@@ -146,7 +165,7 @@ class Looking:
             return f"Not started: {MOST} things are being looked up already. Tell the user to ask again when those are done."
         job = Job(question, about, asked)
         job.keep = keep
-        job.research = research.Research(question, lambda text, form: self.step(job, text, form))
+        job.research = research.Research(question, lambda text, form: self.step(job, text, form), deep=bool(keep))
         job.began = time.monotonic()
         self.jobs.append(job)
         job.task = asyncio.create_task(self.work(job))
@@ -259,7 +278,7 @@ class Looking:
             if job.quiet:
                 return
             await self.remember(job, words)
-            if await self.alerts.tell({"speak_on": asked.speak_on, "page": asked.page}, words) is None:
+            if await self.alerts.tell({"speak_on": asked.speak_on, "page": asked.page, "person": asked.person}, words) is None:
                 trouble += "There was nowhere to say it. It is in the conversation, for when they ask. "
         finally:
             entry.trouble += trouble

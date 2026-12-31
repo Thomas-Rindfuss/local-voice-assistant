@@ -16,6 +16,7 @@ import math
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -64,6 +65,11 @@ def only_our_page(origins):
         return response
 
     return check
+
+
+def away_places(state) -> list[str]:
+    """The places away from home that somebody has linked, for lists on the page."""
+    return [name for name in timers.AWAY if (found := getattr(state, name.lower(), None)) and found.state["links"]]
 
 
 async def body_of(request: Request) -> dict:
@@ -145,7 +151,7 @@ async def routines(request: Request):
     return {
         "routines": [shown(book, f, r) for f, r in book.all()],
         "broken": [{"file": name, "why": why} for name, why in book.broken.items()],
-        "echos": [link.name for link in request.app.state.links], "people": [{"name": p, "google": google_tools.has_account(p)} for p in people],
+        "echos": [link.name for link in request.app.state.links] + away_places(request.app.state), "people": [{"name": p, "google": google_tools.has_account(p)} for p in people],
         "devices": sorted({d.where for d in engines.quick.names.devices}), "most_steps": MAX_STEPS, "most": MAX_ROUTINES,
     }
 
@@ -207,7 +213,7 @@ async def activity(request: Request, before: str = "", words: str = "", by: str 
         raise HTTPException(400, "That isn't an entry.")
     book = request.app.state.engines.activity
     found, more = await asyncio.to_thread(book.read, before, words[:200], by, place)
-    return {"entries": found, "more": more, "days": book.days, "full": home_settings.FULL_DETAILS, "places": [link.name for link in request.app.state.links]}
+    return {"entries": found, "more": more, "days": book.days, "full": home_settings.FULL_DETAILS, "places": [link.name for link in request.app.state.links] + away_places(request.app.state)}
 
 
 @router.delete("/api/activity")
@@ -238,7 +244,7 @@ def _number(value, low, high, whole=False) -> bool:
 
 def settings_wrong(given: dict) -> str:
     """What is wrong with these changes, or nothing."""
-    if unknown := set(given) - {"clock", "thinking", "voices", "activity_days", "activity_full_details", "research_minutes", "home"}:
+    if unknown := set(given) - {"clock", "thinking", "voices", "activity_days", "activity_full_details", "research_minutes", "home", "assistant"}:
         return f"there is no setting called {', '.join(sorted(unknown))}."
     if "clock" in given and given["clock"] not in (12, 24):
         return "the clock can be 12 or 24."
@@ -261,6 +267,12 @@ def settings_wrong(given: dict) -> str:
     now = {**home_settings.VOICES, **voices}
     if now["mismatch"] > now["match"]:
         return "the score for someone else can't be above the score for a match."
+    looks = given.get("assistant", {})  # for whom is switched on the Tasks page
+    if not isinstance(looks, dict) or {"people", "off"} & looks.keys():
+        return "that can't be changed here."
+    for name, value in looks.items():
+        if wrong := home_settings.assistant_wrong(name, value):
+            return {"look_times": "give one to six times to look, such as 07:00.", "message_window": "the time for messages should start before it ends."}.get(name, wrong + ".")
     if (home := given.get("home")) is not None:
         if not isinstance(home, dict) or not _number(home.get("latitude"), -90, 90) or not _number(home.get("longitude"), -180, 180):
             return "latitude should be a number from -90 to 90, and longitude from -180 to 180."
@@ -273,7 +285,8 @@ def settings_now() -> dict:
     home, exact = home_settings.HOME, home_settings.EXACT
     return {
         "clock": 24 if home_settings.CLOCK_24 else 12, "thinking": home_settings.THINKING, "voices": home_settings.VOICES,
-        "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "research_minutes": home_settings.RESEARCH_MINUTES, "home": home and {"latitude": exact[0], "longitude": exact[1], "city": home[2]},
+        "activity_days": home_settings.ACTIVITY_DAYS, "activity_full_details": home_settings.FULL_DETAILS, "research_minutes": home_settings.RESEARCH_MINUTES,
+        "assistant": {k: v for k, v in home_settings.ASSISTANT.items() if k not in ("people", "off")}, "home": home and {"latitude": exact[0], "longitude": exact[1], "city": home[2]},
         "limits": {**{k: list(v) for k, v in home_settings.VOICE_LIMITS.items()}, "activity_days": [7, 0, home_settings.MOST_DAYS], "research_minutes": list(home_settings.RESEARCH_LIMITS)},
     }
 
@@ -384,8 +397,9 @@ async def status(request: Request):
         "devices": [{"name": d.name if d.kind != "fan light" else d.where, "kind": d.kind} for d in engines.quick.names.devices] if engines.quick else [],
         "services": {
             "google_people": google_tools.people(), "google_shared": google_tools.TOKEN_FILE.exists(), "google_page": google_tools.page_person(),
-            "web_search": _has(web_search.KEY_FILE), "hue": hue.paired(), "fans": bool(fans.load()), "weather": bool(home_settings.HOME),
+            "web_search": _has(web_search.KEY_FILE), "hue": hue.paired(), "telegram": "Telegram" in away_places(state), "phone": "Phone" in away_places(state), "fans": bool(fans.load()), "weather": bool(home_settings.HOME),
         },
+        "looks": {"people": home_settings.ASSISTANT["people"], "next": engines.looks.next_at(datetime.now()) if engines.looks else None},
         "timers": sum(i["kind"] == "timer" for i in waiting), "reminders": sum(i["kind"] == "reminder" for i in waiting),
         "routines": len(engines.routines.all()) if engines.routines else 0,
     }

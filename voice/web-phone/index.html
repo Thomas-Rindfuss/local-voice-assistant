@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#f3f6f5" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0f1413" media="(prefers-color-scheme: dark)">
+<title>Local Voice Assistant</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png"><link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body data-view="home">
+<svg hidden>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><path d="m4 6.5 1.6 1.6L8.5 5M4 16.5l1.6 1.6 2.9-3.1M12 7h8M12 17h8"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5h16v11H11l-4.5 3.5v-3.5H4z"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21h4"/></symbol>
+</svg>
+<header class="top"><h1 id="title">Tasks</h1><button id="options" class="icon-btn" aria-label="Options" hidden><svg><use href="#i-more"/></svg></button></header>
+<p id="offline" class="notice bad" role="status" hidden>Your PC can’t be reached. Is Tailscale on?</p>
+<main>
+  <section id="view-start" class="view" hidden></section>
+  <section id="view-home" class="view" hidden>
+    <div id="setup" class="stack"></div><div id="questions" class="stack"></div><div id="news" class="stack"></div><div id="tasks" class="stack"></div>
+  </section>
+  <section id="view-chat" class="view" hidden>
+    <div id="log" role="log" aria-label="Chat"></div>
+  </section>
+</main>
+<div class="foot" hidden>
+  <form id="add"><input id="add-title" type="text" maxlength="80" placeholder="Add a task" aria-label="Add a task" autocomplete="off" enterkeyhint="done"><button class="round" aria-label="Add"><svg><use href="#i-plus"/></svg></button></form>
+  <form id="compose"><button type="button" id="mic" class="round quiet" aria-label="Speak"><svg><use href="#i-mic"/></svg></button><textarea id="words" rows="1" maxlength="4000" placeholder="Ask anything" aria-label="Ask anything" enterkeyhint="send"></textarea><button id="send" class="round" aria-label="Send"><svg><use href="#i-send"/></svg></button></form>
+  <nav aria-label="Pages"><button data-go="home"><svg><use href="#i-tasks"/></svg>Tasks</button><button data-go="chat"><svg><use href="#i-chat"/></svg>Chat<i id="unseen" hidden></i></button></nav>
+</div>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<div id="toast" role="status"></div>
+</body>
+</html>

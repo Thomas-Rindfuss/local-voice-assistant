@@ -17,6 +17,7 @@ import logging
 import time
 from types import SimpleNamespace
 
+import timers
 from history import key_of
 from routines import NO, OFFER_S, YES, plain_words
 from strands import tool
@@ -103,7 +104,8 @@ class ByVoice:
         chat = helper.Chat()
         agent = await asyncio.to_thread(self.engines.helper.build, chat, hearing)
         by = f"by {asked.person}" if asked.person else "on the page" if asked.page else "by a voice you don't know" if hearing.profiles else "by someone"
-        work = asyncio.create_task(self.run(agent, f"(Asked aloud {by}{f', on the Echo {asked.speak_on}' if asked.speak_on else ''}.)\n{question[:1000]}"))
+        at = "" if not asked.speak_on else f", away from the Echos, in {asked.speak_on}" if asked.speak_on in timers.AWAY else f", on the Echo {asked.speak_on}"
+        work = asyncio.create_task(self.run(agent, f"(Asked aloud {by}{at}.)\n{question[:1000]}"))
         end = time.monotonic() + LONGEST_S
         try:
             while not work.done() and time.monotonic() < end and not asked.stop.is_set():

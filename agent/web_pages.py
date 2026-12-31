@@ -4,28 +4,38 @@ Pages are written by strangers, so this is strict about where it goes. Only http
 (never the router or anything else at home), checked again at every redirect. The connection goes to the very address that was
 checked. Nothing is sent but the request itself: no cookies, no sign-in, no forms. If a site refuses, that is the end of it.
 
-There is no real browser in here, so a page that builds itself with JavaScript is empty.
+There is no real browser in here, so a page that builds itself with JavaScript is empty. A PDF is read by pdf_text.py.
 """
 
 import http.client
 import ipaddress
+import json
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 import time
 import zlib
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
+import certifi
+
 MOST_BYTES = 3_000_000  # of a page, also after unpacking
+MOST_PDF_BYTES = 15_000_000
+PDF_S = 12  # to take the text out of a PDF
 TIME_S = 12  # for one page, with its redirects
 REDIRECTS = 5
 LITTLE = 200  # characters. A web page with less than this probably needs a real browser
 MOST_LINKS = 1500
+MOST_PRICES = 60  # sizes and versions of one page
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; LocalVoiceAssistant/1.0)", "Accept": "text/html,application/xhtml+xml,text/plain,application/json,application/xml;q=0.9,*/*;q=0.5",
            "Accept-Language": "en-US,en;q=0.8", "Accept-Encoding": "gzip", "Connection": "close"}
 _secure = ssl.create_default_context()
+_secure.load_verify_locations(certifi.where())  # Windows has some certificates only after a browser needed them
 
 
 class CantOpen(Exception):
@@ -106,15 +116,15 @@ def _ask(url: str, end: float) -> tuple[int, dict, bytes]:
         if answer.status != 200:
             return answer.status, headers, b""
         unpack = zlib.decompressobj(47) if headers.get("content-encoding", "").lower() in ("gzip", "x-gzip", "deflate") else None
-        body = b""
-        while len(body) < MOST_BYTES:
+        body, most = b"", MOST_PDF_BYTES if "pdf" in headers.get("content-type", "").lower() else MOST_BYTES
+        while len(body) < most:
             if time.monotonic() >= end:
                 raise CantOpen("the site was too slow")
             piece = answer.read1(65536)
             if not piece:
                 break
-            body += unpack.decompress(piece, MOST_BYTES - len(body)) if unpack else piece
-        return 200, headers, body[:MOST_BYTES]
+            body += unpack.decompress(piece, most - len(body)) if unpack else piece
+        return 200, headers, body[:most]
     finally:
         clock.cancel()
         connection.close()
@@ -240,15 +250,87 @@ def tidy(text: str) -> str:
     return re.sub(r" ?\n[\n ]*", "\n", text).strip(" \n|")
 
 
+def prices(page: str) -> str:
+    """What a shop's page tells search engines and its own scripts: the price of each size or version. On the page it often shows only after a click."""
+    found, decoder = {}, json.JSONDecoder()
+
+    def add(name, price, currency="", stock=None):
+        name = tidy(str(name or ""))[:100]
+        try:
+            price = f"{float(price):.2f}"
+        except (TypeError, ValueError):
+            return
+        if name and len(found) < MOST_PRICES:
+            found.setdefault((name, price), f"{name}: {price} {str(currency or '')[:3]}".strip() + ("" if stock is None else ", in stock" if stock else ", sold out"))
+
+    def product(item, name="", depth=0):
+        if depth > 8:
+            return
+        if isinstance(item, list):
+            for x in item[:200]:
+                product(x, name, depth + 1)
+        elif isinstance(item, dict):
+            name = item.get("name") if "Product" in str(item.get("@type")) and item.get("name") else name
+            for offer in (offers if isinstance(offers := item.get("offers"), list) else [offers])[:200]:
+                if isinstance(offer, dict):
+                    if "lowPrice" in offer:
+                        add(f"{name}, from", offer["lowPrice"], offer.get("priceCurrency"))
+                    stock = str(offer.get("availability") or "").lower()
+                    more = offer.get("priceSpecification")
+                    price = offer.get("price") or (next((x.get("price") for x in (more if isinstance(more, list) else [more]) if isinstance(x, dict)), None))
+                    add(offer.get("name") or name, price, offer.get("priceCurrency"), None if not stock else not re.search("outofstock|soldout|discontinued", stock))
+            for key in ("@graph", "hasVariant", "mainEntity", "itemListElement", "item", "offers"):
+                if key in item:
+                    product(item[key], name, depth + 1)
+
+    for m in list(re.finditer(r'"(?:variants|productVariants)"\s*:\s*(?=\[\s*\{)', page))[:5]:  # first, because these name the sizes best
+        try:
+            items = decoder.raw_decode(page, m.end())[0]
+        except (ValueError, RecursionError):
+            continue
+        for x in items[:200]:
+            if isinstance(x, dict):
+                price, whole = x.get("price"), x.get("title") or x.get("name")
+                if isinstance(price, dict):
+                    add(whole, price.get("amount"), price.get("currencyCode"))
+                elif isinstance(price, int) and not isinstance(price, bool):  # in cents
+                    add(whole, price / 100, "", x.get("available"))
+                else:
+                    add(whole, price, "", x.get("available"))
+    for m in list(re.finditer(r"<script[^>]{0,200}application/ld\+json[^>]{0,200}>(.*?)</script>", page, re.S | re.I))[:20]:
+        try:
+            product(json.loads(m[1]))
+        except (ValueError, RecursionError):
+            continue
+    return "\n".join(found.values())
+
+
+def _pdf(url: str, body: bytes) -> dict:
+    """The text of a PDF, read by a program of its own that is stopped if it takes too long."""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).with_name("pdf_text.py"))], input=body, capture_output=True, timeout=PDF_S,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        found = json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        raise CantOpen("it is a PDF that couldn't be read") from None
+    if found.get("trouble"):
+        raise CantOpen(found["trouble"])
+    if len(text := tidy(found["text"])) < 40:
+        raise CantOpen("it is a PDF with pictures only, without text")
+    return {"url": url, "site": site(url), "title": tidy(found["title"])[:150], "text": text, "prices": "", "links": []}
+
+
 def read(url: str) -> dict:
-    """Open a page. Gives url, site, title, text, and links as (address, words). Raises CantOpen."""
+    """Open a page. Gives url, site, title, text, prices, and links as (address, words). Raises CantOpen."""
     url, kind, body = fetch(url)
     plain = kind.split(";")[0].strip().lower()
+    if "pdf" in plain or body.startswith(b"%PDF-"):
+        return _pdf(url, body)
     if plain and not re.match(r"text/|application/(json|xml|xhtml\+xml|rss\+xml|atom\+xml|ld\+json)", plain) or b"\x00" in body[:1000]:
-        raise CantOpen("it is a PDF, and those can't be read" if "pdf" in plain or body.startswith(b"%PDF") else "it isn't a page with text")
+        raise CantOpen("it isn't a page with text")
     text = _decode(kind, body)
     if plain not in ("", "text/html", "application/xhtml+xml") or not plain and "<" not in text[:500]:
-        return {"url": url, "site": site(url), "title": "", "text": tidy(text), "links": []}
+        return {"url": url, "site": site(url), "title": "", "text": tidy(text), "prices": "", "links": []}
     page = _Page(url)
     try:
         page.feed(text)
@@ -262,14 +344,14 @@ def read(url: str) -> dict:
             to = clean(urljoin(page.base, href))
         except (CantOpen, ValueError):
             continue
-        if to not in seen and not re.search(r"\.(?:bin|zip|gz|exe|msi|dmg|img|iso|png|jpe?g|gif|webp|svg|mp[34]|mov|avi|css|js|ico|woff2?|apk|tar|pdf)$", urlsplit(to).path, re.I):
+        if to not in seen and not re.search(r"\.(?:bin|zip|gz|exe|msi|dmg|img|iso|png|jpe?g|gif|webp|svg|mp[34]|mov|avi|css|js|ico|woff2?|apk|tar)$", urlsplit(to).path, re.I):
             seen.add(to)
             links.append((to, words))
     words = tidy("".join(page.words))
     if len(words) < LITTLE:  # everything is in a menu, or in one that was never closed
         words = tidy(words + "\n" + " ".join(page.menus))
-    found = {"url": url, "site": site(url), "title": tidy(page.title)[:150], "text": words, "links": links}
-    if len(found["text"]) < LITTLE and not links:
+    found = {"url": url, "site": site(url), "title": tidy(page.title)[:150], "text": words, "prices": prices(text), "links": links}
+    if len(found["text"]) < LITTLE and not links and not found["prices"]:
         raise CantOpen("the page is empty without a real browser")
     return found
 

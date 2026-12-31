@@ -30,22 +30,27 @@ SCHEMA = {"type": "object", "properties": {"suspicious": {"type": "array", "item
 
 
 def screener(client_args: dict, model_id: str):
-    async def suspicious(texts: list[str]) -> set[int]:
-        """Which of the texts are suspicious, counted from 0. All of them if the check doesn't work."""
+    async def check(texts: list[str]) -> set[int]:
+        """Which of the texts are suspicious, counted from 0. Raises an exception if the check doesn't work."""
         found = {i for i, text in enumerate(texts) if ORDERS.search(text)}
         rest = [{"number": i, "text": text} for i, text in enumerate(texts) if i not in found]
         if not rest:
             return found
         from openai import AsyncOpenAI
+        async with AsyncOpenAI(**client_args, timeout=TIMEOUT_S, max_retries=0) as client:
+            answer = await client.chat.completions.create(
+                model=model_id, temperature=0, max_tokens=200, extra_body={"thinking_budget_tokens": 0},
+                messages=[{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(rest, ensure_ascii=False)}],
+                response_format={"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": SCHEMA}})
+        return found | {int(i) for i in json.loads(answer.choices[0].message.content)["suspicious"]}
+
+    async def suspicious(texts: list[str]) -> set[int]:
+        """The same, but all of them if the check doesn't work: for what would be remembered."""
         try:
-            async with AsyncOpenAI(**client_args, timeout=TIMEOUT_S, max_retries=0) as client:
-                answer = await client.chat.completions.create(
-                    model=model_id, temperature=0, max_tokens=200, extra_body={"thinking_budget_tokens": 0},
-                    messages=[{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(rest, ensure_ascii=False)}],
-                    response_format={"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": SCHEMA}})
-            return found | {int(i) for i in json.loads(answer.choices[0].message.content)["suspicious"]}
+            return await check(texts)
         except Exception as e:  # not sure, so nothing is remembered
             log.warning("the check of what was read didn't work (%s), so it isn't remembered", type(e).__name__)
             return set(range(len(texts)))
 
+    suspicious.check = check
     return suspicious

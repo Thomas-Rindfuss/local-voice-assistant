@@ -278,6 +278,8 @@ class Helper:
                    "activity_full_details": "true or false, usually false", "research_minutes": "{1} to {2}, usually {0}".format(*home_settings.RESEARCH_LIMITS), "speaking_voice": ", ".join(f"{v} ({k.about})" for v, k in voices.VOICES.items())}
             town = home_settings.HOME[2] if home_settings.HOME else "not set"
             return "\n".join(f'{name} ("{TITLES[name]}" on the page), {MEANS[name]}. Now: {json.dumps(value)}. It can be {can[name]}.' for name, value in now.items()) + \
+                f"\nLooks at email and calendar in the background: {'on for ' + ', '.join(home_settings.ASSISTANT['people']) if home_settings.ASSISTANT['people'] else 'off for everyone'}, at {', '.join(home_settings.ASSISTANT['look_times'])}. " \
+                f"You can't change that: the user switches it on or off at the bottom of the Tasks page, and sets the times under Settings, Email and calendar looks." \
                 f"\nHome: {town}. You can't change that one: the user does it under Settings, Find your home."
 
         @tool
@@ -347,7 +349,7 @@ class Helper:
                 time_24h: When it runs by itself, as HH:MM in 24-hour form, or "none" to take the time away
                 days: "daily", "weekdays", "weekends", or days with commas between them
                 steps: All the steps in order, each starting with "do: " for a simple command for devices, "ask: " for something the assistant should
-                    work out or look up, or "say: " for words to say. This replaces the old steps
+                    work out or look up, "say: " for words to say, or "brief" to tell what is new: what is due and news from the person's tasks, email and calendar. This replaces the old steps
                 speak_on: The Echo that a timed routine speaks on, or "all"
                 new_name: Only to give it another name
                 switched_on: False to switch it off for now, True to switch it on again
@@ -478,8 +480,9 @@ class Helper:
                         while self.engines.agent_lock.locked():
                             await asyncio.sleep(0.1)
                     news, first, turn.aside = list(chat.news), self.count, False
-                    if self.engines.looking:
-                        self.engines.looking.step_aside()
+                    for one in (self.engines.looking, self.engines.looks):
+                        if one:
+                            one.step_aside()
                     turn.attempt = asyncio.create_task(self.attempt(chat, agent, "\n".join([*news, about, text]), tell))
                     done, _ = await asyncio.wait([turn.attempt], timeout=TURN_S)
                     if not done:
@@ -608,8 +611,8 @@ def routine_rows(r: dict) -> list[tuple[str, str]]:
             ("Time", admin.when(r)), ("Days", days_of(r) if r.get("time") or r.get("days") else ""),
             ("Speaks on", r.get("speak_on") if isinstance(r.get("speak_on") or "", str) else ", ".join(r["speak_on"])), ("Person", r.get("person") or ""),
             ("Switched on", "no" if r.get("on") is False else "yes")]
-    kinds = {"do": "Switch devices", "ask": "Ask the assistant", "say": "Say"}
-    rows += [(f"Step {n}", f"{kinds[kind]}: {words.strip()}") for n, step in enumerate(r["steps"][:MAX_STEPS], 1) for kind, words in step.items()]
+    kinds = {"do": "Switch devices", "ask": "Ask the assistant", "say": "Say", "brief": "Tell what’s new"}
+    rows += [(f"Step {n}", f"{kinds[kind]}: {words.strip()}" if kind != "brief" else kinds[kind]) for n, step in enumerate(r["steps"][:MAX_STEPS], 1) for kind, words in step.items()]
     return [(name, value) for name, value in rows if value]
 
 

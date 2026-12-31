@@ -492,6 +492,36 @@ def status():
     report("no key, sign-in or secret anywhere", "secret" not in everything and "tuya" not in everything, everything)
 
 
+def made_up_looks(day):
+    import looks
+    import whats_new
+
+    home_settings.ASSISTANT = {**home_settings.ASSISTANT_USUAL, "people": ["alex"]}
+
+    async def nothing(*given):
+        return {"entries": []}
+
+    engines.looks = looks.Looks(engines, nothing, nothing)
+    mail = lambda n, sender, subject, away: {"id": f"m{n}", "thread": f"t{n}", "sender": sender, "address": f"mail{n}@shop.example", "subject": subject, "date": day(away)}
+    found = {"title": "Dishwasher repair", "kind": "delivery", "state": "waiting", "heading": "Repair started", "now": "HomeFix has the dishwasher and needs about a week", "part": 0, "done_when": "it is back"}
+    task = tasks.from_email("alex", None, found, mail(1, "HomeFix", "Your repair", -6))[0]
+    tasks.from_email("alex", task["id"], {**found, "heading": "Part ordered", "now": "The pump is ordered and comes in three days"}, mail(2, "HomeFix", "Update on your repair", -3))
+    tasks.from_email("alex", task["id"], {**found, "state": "open", "heading": "Ready for pickup", "now": "It is repaired and can be picked up, 84.50 dollars", "amount": "$84.50", "due": day(4), "expected": "pickup"}, mail(3, "HomeFix", "Ready for pickup", 0))
+    tasks.change("alex", task["id"], "edit", look={"title": "has the invoice come?", "on": day(6)})
+    bill = next(t for t in tasks.load("alex") if t["title"] == "Water bill")
+    tasks.from_email("alex", bill["id"], {**found, "title": "Water bill", "kind": "payment", "state": "finished", "heading": "Payment received", "now": "City Water received 72 dollars"}, mail(4, "City Water", "Thank you", 0))
+    with whats_new.changing("alex") as state:
+        now = datetime.now().isoformat(timespec="seconds")
+        state.update(began=time.time() - 5e5, since=time.time(), last=now)
+        whats_new.add_news(state, "School is closed on Thursday because of the snow.", "Hill School", address="office@hill.example")
+        whats_new.add_news(state, "Dentist moved from tomorrow at 10:00 AM to Friday at 2:15 PM.", kind="calendar")
+        state["aside"].append({"id": "x1", "sender": "Stranger", "subject": "Your invoice 311", "date": day(-1), "told": False})
+        state["looks"] = [{"at": now, "why": "time", "read": 4, "discarded": 11, "aside": 1, "failed": 0, "changed": [{"task": task["id"], "title": "Dishwasher repair", "what": "changed"}], "trouble": "", "more": False, "messages": 0, "seconds": 21},
+                          {"at": now, "why": "asked", "read": 0, "discarded": 0, "aside": 0, "failed": 0, "changed": [], "trouble": "I couldn't reach Google.", "more": False, "messages": 0, "seconds": 2}]
+        state["messages"] = [{"at": now, "task": bill["id"], "rev": 1, "news": 0, "reason": "due", "text": "Water bill was due yesterday. 72 dollars.", "buttons": ["done", "later", "drop"]}]
+    whats_new.ignore("alex", "Brickdeals", by="page")
+
+
 def made_up():
     """Something to look at."""
     connect("Alex")
@@ -514,6 +544,7 @@ def made_up():
     tasks.change("alex", chair, "edit", note="Ordered, 199 dollars", numbers="4471-B", done_when="it has arrived")
     engines.looking = SimpleNamespace(jobs=[], step_aside=lambda: None, look_for_page=lambda who, task, question: "")
     tasks.add(tasks.HOME, "Order firewood")
+    made_up_looks(day)
     engines.routines.save({**NIGHT, "speak_on": "Attic"})
     engines.routines.save({"name": "Morning briefing", "description": "The weather, then what is on the calendar", "phrases": ["brief me"], "time": "07:30", "days": "weekdays", "speak_on": "Kitchen",
                            "person": "Alex", "steps": [{"say": "Good morning."}, {"ask": "What's the weather today, and is there anything on my calendar?"}, {"do": "turn on the gym lights"}]})

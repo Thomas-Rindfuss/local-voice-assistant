@@ -46,7 +46,7 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `agent/lights.py` | The light tools, over `hue.py` and `kasa.py` |
 | `agent/fans.py` | Tuya ceiling fans. `connect_fans.py` gets their keys |
 | `agent/timers.py`, `voice/alerts.py` | Timers and reminders, and saying them aloud |
-| `agent/tasks.py`, `agent/task_tools.py`, `voice/tasks_page.py`, `voice/web/tasks.js` | The task list. Every change goes through `tasks.py`, under one lock. `Engines.use_tasks()` decides whose list, never the model. Words from websites in a task are marked `outside`; `see_tasks` gives them only with `options=True` or `report`, and the result then counts as outside text (`FROM_OUTSIDE` in `guard.py`). Before emails may feed it, `see_tasks` must count as outside text |
+| `agent/tasks.py`, `agent/task_tools.py`, `voice/tasks_page.py`, `voice/web/tasks.js` | The task list. Every change goes through `tasks.py`, under one lock. `Engines.use_tasks()` decides whose list, never the model. Words from websites in a task are marked `outside`; `see_tasks` gives them only with `options=True` or `report`, and the result then counts as outside text (`FROM_OUTSIDE` in `guard.py`). |
 | `agent/weather.py`, `places.py`, `web_search.py`, `google_tools.py` | Weather, local businesses, web search, read-only Gmail and Calendar |
 | `agent/home_settings.py` | Reads `settings.json`. Every setting is optional |
 | `voice/server.py` | The web page's server, and `Engines.ask()`, which chooses between rules and model |
@@ -55,6 +55,10 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `voice/activity.py` | The activity log: how each answer came about, and what is left out |
 | `voice/voices.py` | The voices to choose from, with their checksums. `voice/web/samples` has a recording of each. Only add voices that may be used commercially |
 | `agent/web_pages.py`, `agent/research.py` | Reading public web pages safely, and finding an answer across several of them. Every address goes through `public()` and `clean()`: never open one another way |
+| `voice/looks.py`, `agent/mailbox.py`, `agent/judging.py`, `agent/whats_new.py` | The looks at email and calendar. `looks.py` decides when and gives way (`step_aside()`), `mailbox.py` reads one person's account, `judging.py` is the form and its checks, `whats_new.py` keeps `state.bin` and words "what's new?" without the model. `tasks.from_email()` is the only way an email changes the list. On for everyone who has connected Google (`begin_for_new()` puts them in `"assistant": {"people"}`); whoever switches it off goes in `"off"` and it stays off. Before a new task is made, `judging.review()` compares it with everything that is on the list. An email older than what a task knows only goes in its history. Once a day after 3:00, `Looks.doubt()` compares tasks that look alike (`judging.pairs()`, `judging.doubt()`) and only notes a question. It is asked at the end of "what's new?", and `whats_new.reply_to()` understands the answer without the model. Then `tasks.join()`, `split()` or `keep_apart()`. `tasks._correct()` keeps what people corrected, in `corrections.bin`. Things count as told only after the reply was heard to the end (`Engines.told()`) |
+| `voice/away.py` | What the phone app and Telegram share: stopping, old messages, whose "yes" it is, their timers. Their place names are in `timers.AWAY` |
+| `voice/phone.py`, `voice/push.py`, `voice/web-phone/` | The phone app: its own server on port 8095, reached only through `tailscale serve`, and its alerts. Never put settings, logs or accounts there. Keys and push addresses are in `agent/data/phone.bin`: never print them |
+| `voice/telegram.py` | Telegram: linking, questions, buttons and messages it starts itself. The token is in `agent/data/telegram.bin`: never print it |
 | `voice/helper_voice.py` | The setup assistant on the Echos. Code reads out a change and takes the "yes", never the model. Only a known voice can change settings, and none that protect something (`CHANGES`). `Hearing.entry()` leaves out what mustn't be said aloud |
 | `voice/looking.py` | Research that takes longer than the person waits: it goes on in the background, gives way, and says the answer later |
 | `voice/speech.py` | Hearing, end of turn, the voice, pronunciation fixes |
@@ -96,6 +100,9 @@ Run the tests from `voice`:
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
 | `tests/test_admin.py` | No. With `--show` it serves the pages with made-up data on port 8092 |
+| `tests/test_looks.py` | No. Looks at email and "what's new?", with made-up emails. Tests never use real email |
+| `tests/judge_emails.py` | Yes. How well the model judges made-up emails |
+| `tests/test_phone.py`, `tests/test_telegram.py` | No. With `--show` they serve the pages with made-up data, on ports 8096 and 8094 |
 | `tests/test_tasks.py` | No. With `model` it tries ordinary sentences, and needs it |
 | `tests/test_research.py` | No. With `model` it finds its way on made-up websites, and needs it |
 | `tests/test_helper_voice.py` | No. With `model` it asks the voice assistant, and needs it |

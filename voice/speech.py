@@ -3,6 +3,7 @@
 import os
 import re
 import threading
+from datetime import date
 from pathlib import Path
 
 MODELS = Path(__file__).resolve().parent / "models"
@@ -147,7 +148,7 @@ def _say_live(text):
 _TIME = re.compile(r"(?<![\d:.,/])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])(?:\s*(?P<half>[ap]\.?m)\b)?", re.IGNORECASE)
 _ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
          "seventeen eighteen nineteen").split()
-_TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty"}
+_TENS = dict(enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2))
 
 
 CLOCK_24 = False  # "fifteen oh five" instead of "three oh five PM". The server sets it from settings.json
@@ -182,6 +183,77 @@ def _say_time(text):
 _VERSION = re.compile(r"(?<![\w.,$])(?!\d{1,2}\.\d{1,2}\.(?:19|20)\d\d\b)[vV]?(\d+(?:\.\d+){2,})(?![\w]|\.\d)")
 
 
+# "$1,373.01" and "01/01/2027" come out garbled, and nobody can follow a tracking number at full speed.
+DAY_FIRST = False  # 3/1/2027 is January 3. The server sets it from where the home is
+_ISO, _SLASHED = re.compile(r"(?<![\w/.-])((?:19|20)\d\d)-(\d\d)-(\d\d)(?![\w/-]|\.\d)"), re.compile(r"(?<![\w/.-])(\d{1,2})/(\d{1,2})/((?:20)?\d\d)(?![\w/-]|\.\d)")
+_MONEY = re.compile(r"\$ ?(\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.(\d\d))?(?![\w]|[.,]\d)(?! ?(?:million|billion|trillion)\b)", re.IGNORECASE)
+_MILLIONS = re.compile(r"\$ ?(\d+(?:\.\d+)?) ?(million|billion|trillion)\b", re.IGNORECASE)
+_THOUSANDS = re.compile(r"(?<![\w$€£.,])\d{1,3}(?:,\d{3}){1,2}(?![\w]|[.,]\d)")
+LONG_NUMBER = re.compile(r"(?<![\w$€£.,/-])(?=[A-Z]*\d)(?=(?:[A-Z]*\d){5})[A-Z0-9]{8,40}(?![\w/-]|[.,]\d)", re.IGNORECASE)
+
+
+def _count(n):
+    """0 to 999,999,999 in words."""
+    if n >= 1000:
+        size, name = (1_000_000, "million") if n >= 1_000_000 else (1000, "thousand")
+        return f"{_count(n // size)} {name}" + (f" {_count(n % size)}" if n % size else "")
+    if n >= 100:
+        return f"{_ONES[n // 100]} hundred" + (f" {_count(n % 100)}" if n % 100 else "")
+    return _number(n)
+
+
+_MONTHS = "January February March April May June July August September October November December".split()
+_NAMED = re.compile(rf"\b({'|'.join(_MONTHS)}|(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\b\.?) (\d{{1,2}})(?:st|nd|rd|th)?(?![\w:/%]|[.,]\d)(?:(,?) ((?:19|20)\d\d)(?![\w/-]|[.,]\d))?")
+
+
+def _ordinal(n):
+    said = _number(n)
+    for end, other in {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth", "twelve": "twelfth"}.items():
+        if said.endswith(end):
+            return said[:-len(end)] + other
+    return said[:-1] + "ieth" if said.endswith("y") else said + "th"
+
+
+def _year(year):
+    if year % 100 == 0 or 2000 <= year < 2010:
+        return _count(year) if year >= 2000 else f"{_number(year // 100)} hundred"
+    return f"{_number(year // 100)} " + (f"oh {_number(year % 100)}" if year % 100 < 10 else _number(year % 100))
+
+
+def _say_day(year, month, day):
+    try:
+        found = date(year + (2000 if year < 100 else 0), month, day)
+    except ValueError:
+        return None
+    return f"{found:%B} {_ordinal(found.day)}, {_year(found.year)}"
+
+
+def _say_numbers(text):
+    def slashed(match):
+        one, two, year = int(match[1]), int(match[2]), int(match[3])
+        month, day = (two, one) if one > 12 or DAY_FIRST and two <= 12 else (one, two)
+        return _say_day(year, month, day) or match[0]
+
+    def money(match):
+        whole, cents = int(match[1].replace(",", "")), int(match[2] or 0)
+        said = [f"{_count(n)} {name}{'s' * (n != 1)}" for n, name in ((whole, "dollar"), (cents, "cent")) if n]
+        return " and ".join(said) or "zero dollars"
+
+    def spelled(match):
+        said = [_ONES[int(c)] if c.isdigit() else c.upper() for c in match[0]]
+        return ", ".join(" ".join(said[i:i + 4]) for i in range(0, len(said), 4))
+
+    def named(match):
+        month = next(m for m in _MONTHS if m.startswith(match[1][:3]))
+        return match[0] if not 1 <= int(match[2]) <= 31 else f"{month} {_ordinal(int(match[2]))}" + (f", {_year(int(match[4]))}" if match[4] else "")
+
+    text = _MILLIONS.sub(r"\1 \2 dollars", _NAMED.sub(named, text))
+    text = _ISO.sub(lambda m: _say_day(*map(int, m.groups())) or m[0], text)
+    text = _THOUSANDS.sub(lambda m: _count(int(m[0].replace(",", ""))), _MONEY.sub(money, _SLASHED.sub(slashed, text)))
+    text = re.sub(r"\b(ending(?: in| with)? )(\d{3,6})(?![\w]|[.,]\d)", lambda m: m[1] + " ".join(_ONES[int(c)] for c in m[2]), text)
+    return LONG_NUMBER.sub(spelled, text)
+
+
 def speakable(text):
     """Turn written text into something that reads aloud well."""
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links: keep the label
@@ -189,7 +261,7 @@ def speakable(text):
     text = re.sub(r"\s*°\s*F\b", " degrees", text)
     text = text.replace("°", " degrees").replace("%", " percent")
     text = _VERSION.sub(lambda match: match[1].replace(".", " point "), text)
-    text = _say_time(text)
+    text = _say_numbers(_say_time(text))
     text = _say_live(re.sub(r"\s+", " ", text).strip())
     return text if re.search(r"\w", text) else ""
 

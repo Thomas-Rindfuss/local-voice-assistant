@@ -38,7 +38,9 @@ import soundfile as sf
 import soxr
 
 import fake_hue
+import google_tools
 import home_agent
+import home_settings
 import tasks
 import timers
 from echo import EchoLink
@@ -278,6 +280,9 @@ async def setup(follow_up=0):
     home_agent.DATA = Path(tempfile.mkdtemp(prefix="echo-test-"))
     tasks.FOLDER = home_agent.DATA / "assistant"
     timers.FILE = home_agent.DATA / "timers.json"
+    home_settings.FILE = home_agent.DATA / "settings.json"
+    home_settings.FILE.write_text("{}")
+    google_tools.FOLDER, google_tools.TOKEN_FILE = home_agent.DATA / "google", home_agent.DATA / "google" / "token.bin"
     fake_hue.install()
     tools = []
     engines = await asyncio.to_thread(Engines, "echo-test")

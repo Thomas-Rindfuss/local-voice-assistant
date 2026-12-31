@@ -370,6 +370,7 @@ class EchoLink:
             finally:
                 if self.engines.by_voice and (not answered or stop.is_set()):
                     self.engines.by_voice.forget(self.name)  # it may not have been heard to the end
+                self.engines.told(self.name, answered and not stop.is_set())
             if sure:
                 self.trusted_until = time.monotonic() + SAME_PERSON_S
             else:

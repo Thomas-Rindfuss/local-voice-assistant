@@ -14,4 +14,4 @@ What helps with what:
 - mismatch can't be above match.
 - Looking something up on the web stops too early, or goes on too long: research_minutes. 5 is usual.
 - activity_full_details: only to find a problem with private requests. It keeps the text of emails for everybody. Suggest switching it off again afterwards.
-- Home and address, phrases, devices, keys and sign-ins aren't among these. The home is under Settings, "Find your home". Google accounts are connected with Connect Google.cmd on the PC. For the rest, look in the documentation.
+- Home and address, phrases, devices, keys and sign-ins aren't among these. The home is under Settings, "Find your home". Google accounts are connected with Connect Google.cmd on the PC. A phone is linked on the Settings page, under Phone app, which lists the steps with Tailscale. Telegram is connected on the Settings page, under Telegram, which lists the steps: the user enters the bot's token there, never in this chat. For the rest, look in the documentation.

@@ -55,8 +55,11 @@ Before you connect: this is optional, and it is your choice.
 
  - Anyone who can open the assistant's web page on this PC can try routines that read this email and calendar, and see the
    answer. Connect it only if you trust the people who use this PC.
+ - From then on, the assistant looks at this email and calendar by itself, three times a day, and puts what matters on this
+   person's task list. It never sends or changes anything. You can switch that off at the bottom of the Tasks page.
  - What is in the emails and the calendar can show up in the activity log while "Full details, for debugging" is switched
    on under Settings. It is off unless someone switches it on. Without it, the log keeps only that they were read, and when.
+   What it says when someone asks "what's new?" is always in the log.
  - What the assistant tells you about them is also kept in its saved conversation.
  - The log, the conversations and the language model are all on this PC. Nothing of them goes to the cloud.
 

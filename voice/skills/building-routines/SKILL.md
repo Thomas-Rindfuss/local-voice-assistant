@@ -11,6 +11,7 @@ The kinds of steps:
 - A device that see_routines doesn't list can't be switched, also not with "ask: ". Say so, and name the ones that are there.
 - "ask: " something to work out or look up, such as the weather, email, the calendar or the web. Write it as a full request.
 - "say: " words that are always the same.
+- "brief" what is due, and news from the person's tasks, email and calendar. For a morning briefing this is quicker and steadier than asking about emails with "ask: ". It needs a person, and for email that person must have connected Google. It is on from then, and can be switched off at the bottom of the Tasks page.
 
 What makes a routine good:
 - One thing in each "ask" step. Quick ones first, such as the weather, and email last. Then it speaks the first while it works on the next.

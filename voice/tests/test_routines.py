@@ -156,7 +156,7 @@ def editing():
     made = json.loads((b.folder / "lights-out.json").read_text(encoding="utf-8"))
     report("a new one, which speaks where it was asked for", made["time"] == "09:30" and made["days"] == ["monday", "friday"]
            and made["speak_on"] == "Office" and made["steps"] == [{"do": "turn off the gym lights"}, {"ask": "What's the weather tomorrow?"}], made)
-    for given, why in [(dict(name="X", steps=["do: turn off the sauna lights"]), "simple command"), (dict(name="X", steps=["do: raise the head of the bed"]), "simple command"),
+    for given, why in [(dict(name="X", steps=["do: turn off the sauna lights"]), "simple command"), (dict(name="X", steps=["do: open the garage door"]), "simple command"),
                        (dict(name="X", steps=["say: hi"], phrases=["Goodnight"]), "already starts"), (dict(name="good night", time_24h="25:00"), "time should"),
                        (dict(name="nothing like it"), "no routine with that name"), (dict(name="Movie time", new_name="Good night"), "another routine")]:
         result = change(**given)

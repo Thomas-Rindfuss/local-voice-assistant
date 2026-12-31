@@ -89,7 +89,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--dim); cursor: pointer; flex: none; }
 .icon-btn:hover:not(:disabled) { color: var(--text); background: var(--sunk); }
 .icon-btn:disabled { opacity: .35; cursor: default; }
-input:is([type=text], [type=search], [type=number], [type=time], [type=date]), select, textarea {
+input:is([type=text], [type=password], [type=url], [type=search], [type=number], [type=time], [type=date]), select, textarea {
   width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--panel);
 }
 select { width: auto; padding-right: 8px; max-width: 100%; }
@@ -192,6 +192,13 @@ details.closed > summary { cursor: pointer; font-weight: 600; padding: 8px 4px; 
 @media (max-width: 520px) { .pair { grid-template-columns: 1fr; } .finds li { grid-template-columns: auto minmax(0, 1fr) auto; } .finds li > div { grid-column: 2 / -1; } .finds li > .btn { grid-column: 2; justify-self: start; } }
 @media (max-width: 520px) { .add-task { flex-wrap: wrap; } .add-task input:is([type=text], [type=url]) { flex-basis: 100%; } .add-task input[type=date] { flex: 1; }
   .tasks li { grid-template-columns: auto minmax(0, 1fr); padding-bottom: 0; } .tasks .when { grid-column: 2; padding-bottom: 12px; } .tasks .when:empty { display: none; } .tasks li:has(.when > *) .row-main { padding-bottom: 6px; min-height: 40px; } }
+
+.new { color: var(--accent); font-weight: 600; font-size: 13px; }
+.happened summary { cursor: pointer; } .happened summary b { font-weight: 550; } .happened summary span { display: block; padding-left: 16px; } .happened li > details p { margin: 4px 0 0; padding-left: 16px; font-size: inherit; } .happened details p:not(.dim) { color: inherit; }
+.looks { padding: 16px 20px; display: grid; gap: 14px; }
+.looks-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: start; } .looks-head h2 { margin: 0; } .looks-head p { margin: 4px 0 0; }
+.looks > details { border-top: 1px solid var(--line); padding-top: 12px; } .looks summary { cursor: pointer; font-weight: 550; } .looks details p { margin: 8px 0 0; }
+.lines { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; } .lines li { display: grid; gap: 6px; overflow-wrap: anywhere; } .lines li > div:first-child { display: grid; }
 
 /* ---- routines ---- */
 .routine { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; padding: 16px 20px; align-items: start; }
@@ -409,3 +416,14 @@ body:has(#view-settings:not([hidden]) .savebar:not([hidden])) .helper-open { bot
   .view { padding-bottom: 96px; } .talk { padding-bottom: 0; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---- the phone app and Telegram, on the Settings page ---- */
+:is(#phone, #telegram, #telegram > .fold) > .notice { margin: 14px 22px 0; }
+.fold > summary { display: flex; align-items: center; gap: 4px 12px; padding: 16px 22px; cursor: pointer; list-style: none; border-radius: inherit; } .fold > summary::-webkit-details-marker { display: none; }
+.fold > summary span { font-size: 14px; color: var(--dim); flex: 1; } .fold > summary::after { content: "›"; font-size: 22px; line-height: 1; color: var(--dim); rotate: 90deg; } .fold[open] > summary::after { rotate: -90deg; } .fold[open] > summary { padding-bottom: 0; }
+:is(#phone, #telegram) .steps-to { margin: 14px 22px 0; padding-left: 20px; display: grid; gap: 6px; }
+:is(#phone, #telegram) form { padding: 14px 22px 20px; flex-wrap: wrap; } :is(#phone, #telegram) form input { width: 330px; max-width: 100%; }
+:is(#phone, #telegram) .linking { grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: center; margin: 0 0 14px; } :is(#phone, #telegram) .linking > div { display: grid; gap: 6px; } :is(#phone, #telegram) canvas { border-radius: 6px; max-width: 100%; }
+@media (max-width: 640px) { :is(#phone, #telegram, #telegram > .fold) > .notice, :is(#phone, #telegram) .steps-to { margin-inline: 16px; } .fold > summary { padding-inline: 16px; } :is(#phone, #telegram) form { padding-inline: 16px; } :is(#phone, #telegram) .linking { grid-template-columns: minmax(0, 1fr); } }
+#phone .steps-to .done { color: var(--dim); } #phone .steps-to .done::after { content: " Done."; color: var(--accent); font-weight: 600; }
+#phone .unit.after { padding: 14px 22px 20px; } #phone .address { overflow-wrap: anywhere; text-align: right; } #phone code { overflow-wrap: anywhere; user-select: all; }
