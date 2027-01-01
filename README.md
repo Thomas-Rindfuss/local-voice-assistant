@@ -1019,7 +1019,7 @@ tests/test_server.py         talking on the web page
 
 ## About this project
 
-This is a personal hobby project, built with Claude Code. It isn't connected to my employer. I'm sharing it as it is, in case it's useful or gives you ideas.
+This is a personal hobby project, built with Claude Code. I'm sharing it as it is, in case it's useful or gives you ideas.
 There is no support or warranty, and it isn't connected to my employer.
 
 [CHANGELOG.md](CHANGELOG.md) lists what has changed.
