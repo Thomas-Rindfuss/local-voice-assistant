@@ -94,10 +94,27 @@ def forget(who: str) -> None:
         _said.pop(who, None)
 
 
-def add_news(state: dict, text: str, sender="", kind="email", address="", today: date | None = None) -> None:
-    if not any(n["text"] == text for n in state["news"]):
+def add_news(state: dict, text: str, sender="", kind="email", address="", today: date | None = None, again=False) -> int | None:
+    """Returns its number. again: also if the same words are there already."""
+    if again or not any(n["text"] == text for n in state["news"]):
         state["news"].append({"id": state["next"], "at": str(today or date.today()), "kind": kind, "text": text, "sender": sender, "address": address, "told": False})
         state["next"] += 1
+        return state["next"] - 1
+
+
+def heard(who: str, start: str) -> None:
+    """News of this kind isn't new any more, because they have done something about it."""
+    with contextlib.suppress(Unreadable), changing(who) as state:
+        for n in state["news"]:
+            if n["kind"] == "watch" and n["text"].startswith(start):
+                n["told"] = True
+
+
+def still_to_send(state: dict, m: dict, today: date) -> bool:
+    """A message from today. What it keeps an eye on is also sent the next morning, if it was found at night. Not if they have heard it since."""
+    if m.get("keep") and any(n["told"] and m["reason"] == f"news {n['id']}" for n in state["news"]):
+        return False
+    return not m.get("sent") and m["at"][:10] >= str(today - timedelta(days=1 if m.get("keep") else 0))
 
 
 # ---- what they don't want to hear about ----
@@ -235,7 +252,7 @@ def update(who: str, more=False, day=False, replied=set, today: date | None = No
         elif news and t["state"] in tasks.CLOSED:
             things.append((3, ("task", t["id"], t["news"]), _task_line(t, today)))
     for n in state["news"]:
-        if not n["told"] and not ignores(state, n["sender"], n["address"], n["text"]):
+        if not n["told"] and (n.get("kind") == "watch" or not ignores(state, n["sender"], n["address"], n["text"])):
             things.append((4 if n["kind"] == "calendar" else 5, ("news", n["id"], 0), (f"{n['sender']}: " if n["sender"] else "") + _end(spoken(n["text"], today))))
     things = [x for x in sorted(things, key=lambda x: x[0]) if x[1][:2] not in before]
     shown, left = things[:MOST_SAID], things[MOST_SAID:]

@@ -42,6 +42,7 @@ import speech
 import tasks
 import tasks_page
 import timers
+import watches
 import whats_new
 from admin import body_of, refuse
 from away import MOST_TEXT, QUESTION_GAP_S, STALE_S, TOO_LONG, Away
@@ -546,7 +547,7 @@ class Phone(Away):
             return  # they are looking at it
         since, today = self.state["links"][key]["since"], now.date()
         state = await asyncio.to_thread(whats_new.load, key)
-        waiting = [m for m in state["messages"] if not m.get("sent") and m["at"] >= since and m["at"][:10] == str(today)]
+        waiting = [m for m in state["messages"] if m["at"] >= since and whats_new.still_to_send(state, m, today)]
         items = {t["id"]: t for t in await asyncio.to_thread(tasks.load, key)}
         fresh = [m for m in waiting if m["task"] is None or self.counts(items.get(m["task"]), m)]
         if fresh:
@@ -575,18 +576,19 @@ class Phone(Away):
 
     def home(self, key: str) -> dict:
         """The first screen."""
-        found = {"trouble": "", "questions": [], "news": [], "tasks": [], "finished": [], "drafts": []}
+        found = {"trouble": "", "questions": [], "news": [], "tasks": [], "finished": [], "drafts": [], "watches": []}
         if self.mailing:
             with contextlib.suppress(mailing.Refused):
                 found["drafts"] = [{k: d[k] for k in ("id", "version", "to", "name", "subject")} | {"going": bool(d.get("going"))} for d in mailing.load(key)]
         try:
             state = whats_new.load(key)
             found["news"] = [{"id": n["id"], "sender": n["sender"], "text": whats_new.spoken(n["text"], date.today())} for n in state["news"]
-                             if not n["told"] and not whats_new.ignores(state, n["sender"], n["address"], n["text"])][:20]
+                             if not n["told"] and (n.get("kind") == "watch" or not whats_new.ignores(state, n["sender"], n["address"], n["text"]))][:20]
             found["questions"] = whats_new.questions(key)[:10]
             found["trouble"] = state["trouble"] and whats_new.in_words(state, date.today()) or ""
         except whats_new.Unreadable:
             found["trouble"] = "I couldn’t read my notes about your email. The Tasks page on the PC can start them over."
+        found["watches"] = tasks_page._watches(key)
         items = tasks.in_order(tasks.load(key))
         found["tasks"] = [self.shown_task(t) for t in items if t["state"] not in tasks.CLOSED]
         found["finished"] = [self.shown_task(t) for t in sorted((t for t in items if t["state"] in tasks.CLOSED), key=lambda t: t["closed"] or "", reverse=True)[:10]]
@@ -761,6 +763,17 @@ async def change(number: int, request: Request):
         task = next((t for t in await asyncio.to_thread(tasks.load, key) if t["id"] == number), None)
         action = task and task["before_later"] or "open"
     done = await _do(tasks.change, key, number, action, "phone", given["rev"], **more)
+    return done if isinstance(done, JSONResponse) else {"ok": True}
+
+
+@app.post("/api/watches/{number}")
+async def watch(number: int, request: Request):
+    """A button of something that it keeps an eye on. Number 0 makes a new one."""
+    key, given = _key(request), await body_of(request)
+    action, url = given.get("action"), given.get("url") or ""
+    if not isinstance(action, str) or not isinstance(url, str):
+        return _bad()
+    done = await _do(watches.start_over, key) if action == "start over" else await _do(watches.act, key, number, action, url) if number else await _do(watches.add, key, given.get("title"), 1, "phone")
     return done if isinstance(done, JSONResponse) else {"ok": True}
 
 

@@ -48,6 +48,7 @@ import tasks_page
 import phone
 import telegram
 import timers
+import watching
 import weather
 import whats_new
 import who
@@ -125,6 +126,7 @@ class Engines:
         self.mailing = mailing.Mailing(asker(home_agent.model_at(), home_agent.MODEL, prompt=mailing.PROMPT))
         self.looks = looks.Looks(self, lambda text, form: asker(home_agent.model_at(), home_agent.MODEL, home_settings.ASSISTANT["thinking"], judging.PROMPT)(text, form),
                                  looks.checker(home_agent.model_at(), home_agent.MODEL))
+        self.watching = watching.Watching(self.looks, asker(home_agent.model_at(), home_agent.MODEL, home_settings.ASSISTANT["thinking"], watching.PROMPT), looks.checker(home_agent.model_at(), home_agent.MODEL))
         task_tools.look, task_tools.answered = self.looks.ask, self.looks.answered
         self.heard = {}
         self.quick = None if os.environ.get("MUSE_QUICK") == "0" else Quick(home_agent.DATA, self.transcriber.favour)
@@ -906,7 +908,7 @@ async def lifespan(app):
     app.state.telegram, app.state.phone = telegram.Telegram(app.state.engines), phone.Phone(app.state.engines)
     app.state.telegram.phone, teller.away = app.state.phone, {"telegram": app.state.telegram, "phone": app.state.phone}
     app.state.engines.looking.alerts, app.state.engines.by_voice.state = teller, app.state
-    background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines)), asyncio.create_task(app.state.engines.looks.run()), asyncio.create_task(app.state.telegram.run()), asyncio.create_task(app.state.phone.run())]
+    background = [asyncio.create_task(teller.run()), asyncio.create_task(admin.tidy_up(app.state.engines)), asyncio.create_task(app.state.engines.looks.run()), asyncio.create_task(app.state.engines.watching.run()), asyncio.create_task(app.state.telegram.run()), asyncio.create_task(app.state.phone.run())]
     if app.state.engines.routines:
         background.append(asyncio.create_task(RoutineClock(app.state.engines, teller).run()))
     print(f"Ready: http://localhost:{PORT}  (close this window to stop)", flush=True)

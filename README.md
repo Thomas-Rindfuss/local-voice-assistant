@@ -296,6 +296,7 @@ Each tool is a plain Python function with `@tool` above it. Its description is w
 | `weather.py` | Give the model a ready-made sentence as well as the facts | `home_settings.py` |
 | `places.py` | Look up local businesses on a public map without sending an exact location | `home_settings.py`, `weather.py` |
 | `tasks.py`, `task_tools.py` | Keep a list that a voice and a page can both change | `timers.py`, `history.py`, `windows_crypt.py` |
+| `watches.py` | Read a page again every day and let code say what changed | `web_pages.py`, `tasks.py` |
 | `mailbox.py`, `judging.py`, `whats_new.py` | Let the model judge an email without giving it any tools, check its answer with code, and say what is new | `google_tools.py`, `tasks.py` |
 | `timers.py` | Keep a list that survives a restart | `home_settings.py` |
 | `screen.py` | Ask the model a yes-or-no kind of question in a separate request, with an answer in a fixed form | Nothing |
@@ -391,6 +392,21 @@ The lists are in `agent/data/assistant`, encrypted for your Windows account, wit
 What you say about tasks is also in your saved conversation and the [activity log](#the-activity-log), which aren't encrypted.
 
 The list is experimental. Planned for later, without a promise: noticing plans you mention in conversation, and keeping its memory tidy.
+
+#### Keeping an eye on
+
+Some things should be checked again and again: "check every morning whether there is new firmware for my router", or "tell me when a new version of the printer driver comes out". These aren't tasks, so they have a section
+of their own below the list, in the phone app and on the Tasks page. They have no circle, so you can't tick one off by mistake. Each has **Check now**, **Pause** and **Delete**.
+
+1. The assistant looks for pages that it can read, and shows you what it found.
+2. **You choose the page**, or type an address yourself. It reads only pages that you chose, and it tries the page at once. The maker's own list of versions is usually best. One check can read up to three pages.
+3. From then on it reads the page once a day, in the hours for messages, and compares it with last time. It says nothing until what you asked about changes: that only the page looks different is no news. Then your phone tells you, and so does "what's new?".
+
+- **Versions are compared by code,** and it says "stable" or "pre-release" when the page or its address does. On other pages the model judges whether the new lines matter for what you asked.
+- **Stable versions and pre-releases are followed separately,** so a beta doesn't hide the next stable one. A new build of the same version isn't told. A page about one product works best: on a list of many, another product's numbers can get in the way.
+- **If a page can't be read,** the section says so at once, and after three days you are told. So silence never means that it stopped working.
+- **It never downloads or installs anything.** It always uses `https`, and nothing in your home network can be read this way.
+- **Some pages are empty without a real browser.** Those don't work, and it won't offer them.
 
 ### What's new
 
@@ -1205,6 +1221,7 @@ tests/test_tts.py            run first: makes the spoken clips the others use
 tests/test_quick.py          the rules
 tests/test_tools.py          the tools; add "model" to test the model's choices
 tests/test_tasks.py          the task list and its page; add "model" to try ordinary sentences
+tests/test_watches.py        what it keeps an eye on, with made-up pages; add "model" to try sentences
 tests/test_looks.py          looking at email and the calendar, and "what's new?", with made-up emails
 tests/judge_emails.py        how well the model judges made-up emails
 tests/test_live.py           pronunciation
@@ -1224,7 +1241,7 @@ tests/test_helper_voice.py   the setup assistant on the Echos; add "model" to tr
 tests/test_server.py         talking on the web page
 ```
 
-`test_tools.py model`, `test_tasks.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `judge_emails.py`, `test_echo.py` and `test_server.py` need the model server running.
+`test_tools.py model`, `test_tasks.py model`, `test_watches.py model`, `test_helper.py model`, `test_helper_voice.py model`, `test_research.py model`, `judge_emails.py`, `test_echo.py` and `test_server.py` need the model server running.
 
 ## About this project
 

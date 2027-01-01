@@ -79,14 +79,18 @@ async function follow(hash) {  // where an alert leads
 function showStart(title, text, ...more) { go("start"); $("view-start").replaceChildren(h("div", { cls: "card" }, h("b", {}, title), h("p", {}, text), ...more)); }
 
 // ---- alerts ----
-const subscription = async () => canAlert ? (await navigator.serviceWorker.ready).pushManager.getSubscription() : null;
+const worker = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error("The phone isn’t ready for alerts yet. Close the app completely, and open it again.")), 5000))]);  // without this it could wait forever
+const subscription = async () => canAlert ? (await worker()).pushManager.getSubscription() : null;
 async function alertsOn() {
   const asked = Notification.requestPermission();  // straight from the tap, or an iPhone refuses it
   if (await asked !== "granted") throw new Error("Alerts are blocked. You can allow them in the phone’s Settings, under Notifications.");
-  const worker = await navigator.serviceWorker.ready, key = Uint8Array.from(atob(me.push.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
-  await (await worker.pushManager.getSubscription())?.unsubscribe();
-  await api("POST", "alerts", { on: (await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })).toJSON() });
-  subscribed = true; toast("Alerts are on"); showSetup();
+  await subscribe(); toast("Alerts are on"); showSetup();
+}
+async function subscribe() {
+  const push = (await worker()).pushManager, key = Uint8Array.from(atob(me.push.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  await (await push.getSubscription())?.unsubscribe();
+  await api("POST", "alerts", { on: (await push.subscribe({ userVisibleOnly: true, applicationServerKey: key })).toJSON() });
+  subscribed = true;
 }
 async function alertsOff() {
   const sub = await subscription();
@@ -96,8 +100,9 @@ async function alertsOff() {
 async function checkAlerts() {  // the PC may have forgotten this phone, or changed its key
   const sub = canAlert && Notification.permission === "granted" && await subscription();
   const key = sub && btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey || []))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  subscribed = !!sub && key === me.push;
+  subscribed = !!sub && (!key || key === me.push);  // some browsers don’t give the key
   if (subscribed) await api("POST", "alerts", { on: sub.toJSON() }).catch(() => {});
+  else if (sub) await subscribe().catch(() => {});  // alerts were on here, and the PC was set up again. If the phone wants a tap for it, the button comes back
 }
 function showSetup() {
   $("setup").replaceChildren(...[
@@ -243,9 +248,25 @@ function drawHome() {
   const finished = home.finished.filter(t => !t.fresh);
   $("tasks").replaceChildren(...[...groups.map(([name, list]) => h("section", { cls: "stack" }, h("h2", {}, name), h("ul", { cls: "list" }, list.map(taskRow)))),
     !home.tasks.length && h("p", { cls: "empty" }, "Nothing on your list."),
+    !home.watches && h("section", { cls: "stack" }, h("h2", {}, "Keeping an eye on"), h("div", { cls: "card" }, h("p", {}, "I can’t read this list, so nothing in it is checked. If you start over, you have to add your checks again."), h("div", { cls: "row" }, h("button", { cls: "btn", onclick: doing(async () => { await api("POST", "watches/0", { action: "start over" }); await showHome(); }) }, "Start over")))),
+    home.watches?.length > 0 && h("section", { cls: "stack" }, h("h2", {}, "Keeping an eye on"), h("ul", { cls: "list plain" }, home.watches.map(w => h("li", {}, h("button", { cls: "open", onclick: () => openWatch(w) }, h("b", {}, w.title), h("span", { cls: w.trouble ? "due late" : "dim" }, w.now)))))),
     finished.length > 0 && h("details", { open: !!old }, h("summary", {}, "Finished lately"), h("ul", { cls: "list" }, finished.map(taskRow)))].filter(Boolean));
   const again = sheetTask && $("sheet").open && [...home.tasks, ...home.finished].find(t => t.id === sheetTask.id);
   if (again && again.rev !== sheetTask.rev) openTask(again);
+}
+function openWatch(w) {  // it has no circle, so it can't be ticked off by mistake
+  const press = (label, action, said, more = {}, cls = "") => h("button", { cls: "btn " + cls, onclick: doing(async () => { await api("POST", "watches/" + w.id, { action, ...more }); if (said) toast(said); $("sheet").close(); await showHome(); }) }, label);
+  const address = h("input", { type: "url", placeholder: "https://", "aria-label": "Address of a page", autocapitalize: "off", autocomplete: "off" });
+  const sure = h("div", { cls: "card ask", hidden: true }, h("b", {}, "Stop checking this?"), h("div", { cls: "row" }, press("Delete it", "delete", "It isn’t checked any more", {}, "primary"), h("button", { cls: "btn", onclick: () => { sure.hidden = true; } }, "Keep it")));
+  const part = (title, ...inside) => h("section", {}, h("h2", {}, title), inside);
+  openSheet(w.title,
+    h("section", {}, h("p", { cls: w.trouble ? "due late" : "due" }, w.now), h("p", { cls: "dim small" }, `It reads ${w.pages.length > 1 ? "these pages" : "one page"} ${w.often}, and tells you when what you asked about changes, not when only the page does. It never installs anything.`)),
+    w.candidates?.length > 0 && part(w.pages.length ? "Other pages it found" : "Which page should it check?", h("ul", { cls: "lines" }, w.candidates.map(c => h("li", {}, h("b", {}, c.site), h("span", {}, c.title), c.newest && h("span", { cls: "dim" }, `Newest there: ${c.newest}`), h("span", { cls: "small" }, out(c.url, c.url)), h("div", { cls: "row" }, press("Check this page", "page", "It reads the page now", { url: c.url }, w.pages.length ? "" : "primary")))))),
+    w.pages.length > 0 && part("What it reads", h("ul", { cls: "lines" }, w.pages.map(p => h("li", {}, h("span", {}, p.newest || p.site), h("span", { cls: "small" }, out(p.url, p.url)), w.pages.length > 1 && h("div", { cls: "row" }, press("Take it off", "unpage", "It doesn’t read that page any more", { url: p.url })))))),
+    w.changes.length > 0 && part("What was new", h("ul", { cls: "lines" }, w.changes.map(c => h("li", {}, h("span", {}, c.what), h("span", { cls: "dim small" }, `${day(c.at)}, ${clock(c.at)}`))))),
+    w.note && h("details", {}, h("summary", {}, "Note"), h("p", {}, withLinks(w.note))),
+    h("details", { open: w.state === "choose" && !w.candidates?.length }, h("summary", {}, "Use another page"), h("form", { cls: "stack", onsubmit: async e => { e.preventDefault(); if (!address.value.trim()) return address.focus(); try { await api("POST", "watches/" + w.id, { action: "page", url: address.value.trim() }); toast("It reads the page now"); $("sheet").close(); await showHome(); } catch (x) { toast(x.message); } } }, address, h("button", { cls: "btn" }, "Check this page"))),
+    h("div", { cls: "row" }, w.state === "choose" && w.candidates && press("Look again", "find", "It is looking for pages"), w.state === "on" && press("Check now", "now", "It is checking"), w.state === "on" && press("Pause", "pause", "Paused"), w.state === "paused" && press("Resume", "resume", "It is checked again", {}, "primary"), h("button", { cls: "btn", onclick: () => { sure.hidden = false; sure.scrollIntoView({ block: "nearest" }); } }, "Delete")), sure);
 }
 const isClosed = t => t.state === "done" || t.state === "dropped";
 async function act(t, action, said, more = {}) {
@@ -493,7 +514,20 @@ async function read(m) {
 }
 
 // ---- start ----
-async function start() {
+let starting = null;
+const start = () => starting ??= begin().finally(() => { starting = null; });
+async function back() {  // the app was open all the time, and this phone may have been linked again meanwhile, in the browser
+  if (!me?.linked) return start();
+  listen(); showHome(); nowSeen();
+  const now = await api("GET", "me").catch(() => null), before = me.push;
+  if (!now) return;
+  if (!now.linked) return start();
+  me = now;
+  await checkAlerts().catch(() => {});
+  showSetup();
+  if (me.push !== before && $("setup").children.length) go("home");
+}
+async function begin() {
   const code = /^#link=([\w-]+)$/.exec(location.hash)?.[1];
   try {
     if (code) { history.replaceState(null, "", "/"); await api("POST", "link", { code }); }
@@ -511,7 +545,7 @@ async function start() {
   else if ($("setup").children.length) go("home");  // alerts or the Home Screen still need something from them
 }
 document.addEventListener("visibilitychange", () => {
-  if (visible()) { if (me?.linked) { listen(); showHome(); nowSeen(); } else if (!me) start(); }
+  if (visible()) back();
   else { polling?.abort(); polling = null; if (recording) finishRecording(false); }
 });
 $("sheet").addEventListener("close", nowSeen);

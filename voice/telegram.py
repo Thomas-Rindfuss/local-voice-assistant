@@ -569,7 +569,7 @@ class Telegram(Away):
             return
         since, today = self.state["links"][key]["since"], now.date()
         state = await asyncio.to_thread(whats_new.load, key)
-        waiting = [m for m in state["messages"] if not m.get("sent") and m["at"] >= since and m["at"][:10] == str(today)]
+        waiting = [m for m in state["messages"] if m["at"] >= since and whats_new.still_to_send(state, m, today)]
         items = {t["id"]: t for t in await asyncio.to_thread(tasks.load, key)}
         fresh = [m for m in waiting if m["task"] is None or self.counts(items.get(m["task"]), m)]
         details = self.state["details"]

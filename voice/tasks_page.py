@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 import google_tools
 import home_settings
 import tasks
+import watches
 import whats_new
 from admin import body_of, refuse
 from history import key_of
@@ -95,7 +96,26 @@ async def see(request: Request, who: str = ""):
     looking = request.app.state.engines.looking
     busy = [job.keep[1]["id"] for job in looking.jobs if job.keep and job.keep[0] == who] if looking else []
     return {"people": choice, "who": who, "broken": broken, "can_look": bool(looking), "looking": busy, "tasks": [shown(t) for t in tasks.in_order(found)],
-            "looks": await asyncio.to_thread(_looks, request.app.state.engines, who)}
+            "looks": await asyncio.to_thread(_looks, request.app.state.engines, who), "watches": await asyncio.to_thread(_watches, who)}
+
+
+def _watches(who: str) -> list[dict] | None:
+    """None if they can't be read."""
+    try:
+        return [watches.shown(w) for w in watches.load(who)]
+    except tasks.Refused:
+        return None
+
+
+@router.post("/api/watches/{number}")
+async def watch(number: int, request: Request):
+    """Something that it keeps an eye on (watches.py). Number 0 makes a new one."""
+    given = await body_of(request)
+    who, action, url = _whose(request.app.state.engines, given.get("who")), given.get("action"), given.get("url") or ""
+    if not isinstance(action, str) or not isinstance(url, str):
+        return refuse("the page sent something that isn't possible. Reload it.", 400)
+    done = await _do(watches.start_over, who) if action == "start over" else await _do(watches.act, who, number, action, url) if number else await _do(watches.add, who, given.get("title"), 1, "page")
+    return done if isinstance(done, JSONResponse) else {"ok": True}
 
 
 @router.post("/api/tasks")

@@ -3,6 +3,12 @@
 What you would notice when using or setting up the assistant, newest first. The full list is in the
 [commits](https://github.com/Thomas-Rindfuss/local-personal-agent/commits/main).
 
+## 1 January 2027
+
+- **Fixed:** if the phone app was open while you linked the phone, **Allow alerts** didn't appear until you closed the app and opened it again. If alerts were on before you set the PC up again, they now come back by themselves where the phone allows it.
+- **Keeping an eye on (experimental):** "check every morning whether there is new firmware for my router" is now a check of its own, and not a task that you could tick off by mistake. You choose the page that it reads, and it tells you when what you asked about changes.
+  See [Keeping an eye on](README.md#keeping-an-eye-on).
+
 ## 31 December 2026
 
 - **Fixed:** a new bill of $72.10 that is due on the 10th was told without its due date.

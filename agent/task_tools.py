@@ -14,6 +14,7 @@ from strands import tool
 import home_settings
 import tasks
 import timers
+import watches
 import whats_new
 from guard import FROM_OUTSIDE
 from history import _words
@@ -551,5 +552,52 @@ def run(action: tuple) -> tuple[str, dict, str, str]:
         f"{title} is on your list already." if result.startswith("It is already") else result.removeprefix("Nothing changed: ")
 
 
-TOOLS = [add_task, see_tasks, update_task, change_task, get_update, look_now, change_ignored, join_tasks]
+@tool
+def keep_an_eye_on(what: str, every_days: int = 1) -> str:
+    """Check a web page again and again, and tell the user when something changes: new firmware or software versions, a price list, opening dates.
+    Use it for "check every morning whether ...", "tell me when there is a new ..." and "keep an eye on ...". It isn't a task, so it can't be ticked off.
+    It finds pages by itself, and the user then chooses one on their phone or on the Tasks page. For email and the calendar use get_update, and for something to do once use add_task.
+
+    Args:
+        what: What to check, in a few words that also work as a web search, with the exact product or model, e.g. "Acme AX300 router firmware". Never private details
+        every_days: 1 for every day, which is usual, 7 for every week
+    """
+    def work():
+        who = _whose()
+        there = {w["id"] for w in watches.load(who)}
+        new = watches.add(who, what, every_days)
+        if new["id"] in there:
+            return f"That is there already: {new['title']}, {watches.often(new)}."
+        return (f"Saved: {new['title']}, {watches.often(new)}. Nothing is checked yet. Tell the user that you are looking for pages now, and that in a minute they can choose which one to check, "
+                "under Keeping an eye on, in the phone app or on the Tasks page.")
+
+    return _safely(work)
+
+
+@tool
+def watched(which: str = "", action: str = "") -> str:
+    """What you keep an eye on for the user, and how it stands, such as the newest firmware you found. Also to pause, resume or stop one of them.
+
+    Args:
+        which: Words for one of them. Leave empty for all
+        action: Only if they ask for it, with which: "pause", "resume", "stop" or "check now"
+    """
+    def work():
+        who = _whose()
+        if action.strip():
+            how = {"pause": "pause", "resume": "resume", "stop": "delete", "delete": "delete", "check now": "now"}.get(action.strip().lower())
+            if not how:
+                raise tasks.Refused("action is pause, resume, stop or check now.")
+            w = watches.find(who, which)
+            watches.act(who, w["id"], how)
+            return f"Done: {w['title']} " + {"pause": "is paused", "resume": "is checked again", "delete": "isn't checked any more", "now": "is being checked now. They hear about it if something is new"}[how] + "."
+        items = [watches.find(who, which)] if which.strip() else watches.load(who)
+        if not items:
+            return "You aren't keeping an eye on anything for them."
+        return " ".join(f"{w['title']}, {watches.often(w)}: {watches.describe(w)}" + (f" Last news: {w['changes'][0]['what']}" if w["changes"] else "") for w in items) + f" {FROM_OUTSIDE}"
+
+    return _safely(work)
+
+
+TOOLS = [keep_an_eye_on, watched, add_task, see_tasks, update_task, change_task, get_update, look_now, change_ignored, join_tasks]
 LOOK = [see_tasks, get_update]  # for a step of a routine

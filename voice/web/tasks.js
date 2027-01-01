@@ -63,8 +63,31 @@ function drawTasks() {
   for (const d of found.looks?.doubts || []) parts.unshift(h("div", { cls: "notice" }, h("b", {}, "Are these the same thing?"), h("span", {}, `“${d.one}” and “${d.other}”`), h("div", { cls: "tags" },
     h("button", { type: "button", cls: "btn compact", "data-key": d.id + " same", onclick: () => looksDo("same", "They are one task now", { id: d.id }) }, "Yes, join them"),
     h("button", { type: "button", cls: "btn compact", "data-key": d.id + " apart", onclick: () => looksDo("apart", "They stay separate", { id: d.id }) }, "No, keep both"))));
+  if (!words.length) parts.push(watchesCard(found.watches));
   if (found.looks) parts.push(looksCard(found.looks));
   box.replaceChildren(...parts);
+}
+
+// ---- what it keeps an eye on ----
+function watchesCard(list) {
+  const act = async (w, action, said, more = {}) => { try { await api("POST", "watches/" + (w ? w.id : 0), { who: taskList.who, action, ...more }); if (said) toast(said); } catch (e) { toast(e.message, true); } await showTasks(); };
+  const small = (w, text, action, said, more) => h("button", { type: "button", cls: "btn compact", "data-key": `${w.id} ${action} ${more?.url || ""}`, onclick: () => act(w, action, said, more) }, text);
+  const typed = watchesCard.typed ||= {}, field = (key, label, placeholder, button, done) => {
+    const input = h("input", { type: "text", maxlength: 1000, "data-key": key, "aria-label": label, placeholder, autocomplete: "off", value: typed[key] || "", oninput: e => { typed[key] = e.target.value; } });
+    return h("form", { cls: "add-find", onsubmit: e => { e.preventDefault(); const words = input.value.trim(); if (words) { typed[key] = ""; done(words); } } }, input, h("button", { cls: "btn compact" }, button));
+  };
+  if (!list) return h("section", { cls: "card looks" }, h("h2", {}, "Keeping an eye on"), h("p", { cls: "notice" }, "I can’t read this list, so nothing in it is checked. If you start over, you have to add your checks again."), h("div", { cls: "tags" }, h("button", { type: "button", cls: "btn compact", onclick: () => act(null, "start over", "You can add checks again") }, "Start over")));
+  const link = url => h("a", { href: url, target: "_blank", rel: "noopener noreferrer", cls: "small" }, url);
+  const one = w => h("li", {}, h("div", {}, h("b", {}, w.title), h("span", { cls: w.trouble ? "" : "dim" }, w.now)),
+    w.state === "choose" && (w.candidates || []).map(c => h("div", { cls: "notice" }, h("b", {}, c.site), h("span", {}, c.title + (c.newest ? `. Newest there: ${c.newest}` : "")), link(c.url), h("div", { cls: "tags" }, small(w, "Check this page", "page", "It reads the page now", { url: c.url })))),
+    h("div", { cls: "tags" }, w.state === "choose" && w.candidates && small(w, "Look again", "find", "It is looking for pages"), w.state === "on" && small(w, "Check now", "now", "It is checking"), w.state === "on" && small(w, "Pause", "pause", "Paused"), w.state === "paused" && small(w, "Resume", "resume", "It is checked again"),
+      h("button", { type: "button", cls: "btn compact", "data-key": w.id + " delete", onclick: async () => { if (await confirmBox("Stop checking this?", `“${w.title}” is deleted, with what was found.`, "Delete")) act(w, "delete", "It isn’t checked any more"); } }, "Delete")),
+    h("details", { open: looksOpen.has("w" + w.id), ontoggle: e => looksOpen[e.target.open ? "add" : "delete"]("w" + w.id) }, h("summary", { "data-key": w.id + " more" }, "Pages and changes"),
+      h("ul", { cls: "lines" }, w.pages.map(p => h("li", {}, h("div", {}, h("span", {}, p.newest || p.site), link(p.url)), w.pages.length > 1 && h("div", { cls: "tags" }, small(w, "Take it off", "unpage", "It doesn’t read that page any more", { url: p.url })))),
+        w.changes.map(c => h("li", {}, h("div", {}, h("span", {}, c.what), h("span", { cls: "dim small" }, when(c.at)))))), w.note && h("p", {}, w.note),
+      field(w.id + " address", "Address of a page", "https://", "Check this page", url => act(w, "page", "It reads the page now", { url }))));
+  return h("section", { cls: "card looks" }, h("h2", {}, "Keeping an eye on"), h("p", { cls: "dim" }, "It reads these web pages every day, and tells you when what you asked about changes, not when only the page does."),
+    list.length > 0 && h("ul", { cls: "lines" }, list.map(one)), field("new watch", "What to keep an eye on", "Such as the firmware of your router", "Add", title => act(null, "add", "It is looking for pages that it can check", { title })));
 }
 
 // ---- the looks at email and the calendar ----
@@ -117,7 +140,7 @@ function looksCard(l) {
       h("ul", { cls: "lines" }, l.messages.map(m => line(m.text, when(m.at) + (m.sent ? ", dealt with away from here" : ""))))));
   }
   if (l.used || l.broken) parts.push(h("div", { cls: "tags" }, small("Delete everything", "looks forget", async () => {
-    if (await confirmBox("Delete everything?", `All tasks of ${name === "everyone" ? "the shared list" : name}, open and finished, with their history and what the looks found and remember. The looks are switched off. It can’t be brought back.`, "Delete everything")) looksDo("forget", "Everything is deleted");
+    if (await confirmBox("Delete everything?", `All tasks of ${name === "everyone" ? "the shared list" : name}, open and finished, with their history, what it keeps an eye on, and what the looks found and remember. The looks are switched off. It can’t be brought back.`, "Delete everything")) looksDo("forget", "Everything is deleted");
   }, "quiet")));
   return h("section", { cls: "card looks" }, parts);
 }

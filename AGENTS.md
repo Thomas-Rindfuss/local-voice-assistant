@@ -55,6 +55,7 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `voice/activity.py` | The activity log: how each answer came about, and what is left out |
 | `voice/voices.py` | The voices to choose from, with their checksums. `voice/web/samples` has a recording of each. Only add voices that may be used commercially |
 | `agent/web_pages.py`, `agent/research.py` | Reading public web pages safely, and finding an answer across several of them. Every address goes through `public()` and `clean()`: never open one another way |
+| `agent/watches.py`, `voice/watching.py` | "Keeping an eye on": web pages that are read again every day. `watches.py` keeps them and compares (versions by code, other pages by their new lines), `watching.py` finds pages, reads them, lets the model judge new lines and tells the person. Only the person's own tap or typed address makes it read a page (`act(..., "page")`): no tool can do it |
 | `voice/looks.py`, `agent/mailbox.py`, `agent/judging.py`, `agent/whats_new.py` | The looks at email and calendar. `looks.py` decides when and gives way (`step_aside()`), `mailbox.py` reads one person's account, `judging.py` is the form and its checks, `whats_new.py` keeps `state.bin` and words "what's new?" without the model. `tasks.from_email()` is the only way an email changes the list. On for everyone who has connected Google (`begin_for_new()` puts them in `"assistant": {"people"}`); whoever switches it off goes in `"off"` and it stays off. Before a new task is made, `judging.review()` compares it with everything that is on the list. An email older than what a task knows only goes in its history. Once a day after 3:00, `Looks.doubt()` compares tasks that look alike (`judging.pairs()`, `judging.doubt()`) and only notes a question. It is asked at the end of "what's new?", and `whats_new.reply_to()` understands the answer without the model. Then `tasks.join()`, `split()` or `keep_apart()`. `tasks._correct()` keeps what people corrected, in `corrections.bin`. Things count as told only after the reply was heard to the end (`Engines.told()`) |
 | `voice/away.py` | What the phone app and Telegram share: stopping, old messages, whose "yes" it is, their timers. Their place names are in `timers.AWAY` |
 | `voice/phone.py`, `voice/push.py`, `voice/web-phone/` | The phone app: its own server on port 8095, reached only through `tailscale serve`, and its alerts. Never put settings, logs or accounts there. Keys and push addresses are in `agent/data/phone.bin`: never print them |
@@ -105,6 +106,7 @@ Run the tests from `voice`:
 | `tests/test_quick.py` | No |
 | `tests/test_tools.py` | No |
 | `tests/test_admin.py` | No. With `--show` it serves the pages with made-up data on port 8092 |
+| `tests/test_watches.py` | Only with `model`. What it keeps an eye on, with made-up pages |
 | `tests/test_looks.py` | No. Looks at email and "what's new?", with made-up emails. Tests never use real email |
 | `tests/judge_emails.py` | Yes. How well the model judges made-up emails |
 | `tests/test_phone.py`, `tests/test_telegram.py` | No. With `--show` they serve the pages with made-up data, on ports 8096 and 8094 |

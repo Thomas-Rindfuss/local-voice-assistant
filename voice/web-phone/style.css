@@ -41,7 +41,7 @@ button:disabled { opacity: .5; }
 .head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
 
 .list { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
-.list > li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; } .list > li + li { border-top: 1px solid var(--line); }
+.list.plain > li { grid-template-columns: minmax(0, 1fr); } .list.plain .open { padding-left: 16px; } .list:not(.plain) > li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; } .list > li + li { border-top: 1px solid var(--line); }
 .tick { width: 52px; min-height: 56px; border: 0; background: none; display: grid; place-items: center; align-self: stretch; align-content: start; padding-top: 14px; }
 .tick i { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--dim); display: grid; place-items: center; } .tick svg { width: 18px; height: 18px; stroke-width: 2.6; opacity: 0; }
 .tick.on i { background: var(--accent); border-color: var(--accent); color: var(--on-accent); } .tick.on svg { opacity: 1; }
