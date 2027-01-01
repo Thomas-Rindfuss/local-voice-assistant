@@ -574,7 +574,7 @@ class Telegram(Away):
         fresh = [m for m in waiting if m["task"] is None or self.counts(items.get(m["task"]), m)]
         details = self.state["details"]
         if fresh and not details:
-            if not await self.send_once(key, f"{'One thing needs' if len(fresh) == 1 else f'{len(fresh)} things need'} you.", [[button("Show me", "w")]]):
+            if not await self.send_once(key, self.in_short(fresh), [[button("Show me", "w")]]):
                 return
         for m in waiting:
             if m in fresh and details:

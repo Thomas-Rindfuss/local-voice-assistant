@@ -30,6 +30,7 @@ import task_tools
 import tasks
 import timers
 import whats_new
+from away import Away
 from mailbox import Email
 
 ME = "alex"
@@ -234,6 +235,8 @@ def one_look():
 
     text, heard = new()
     report("what's new", f"New on your list: Water bill, due {timers.day_name(due)}. 72.10 dollars to pay." in text, text)
+    line = lambda now: whats_new._task_line({"title": "Bill", "due": "2027-03-10", "now": now, "state": "open", "question": "", "expected": "", "told": None, "history": [{"what": "Added", "by": "email", "at": "2027-02-20"}]}, date(2027, 2, 20))
+    report("an amount isn't taken for the day", "due" in line("72.10 dollars to pay") and "due" in line("10 dollars to pay") and "due" not in line("To pay by March 10"), line("72.10 dollars to pay"))
     report("with the news, who it is from, and what was set aside", "Hill School: School is closed" in text and "set aside one email" in text, text)
     report("nothing counts as told before it was heard", "Water bill" in new()[0])
     whats_new.told(ME, heard, "Bedroom")
@@ -830,6 +833,59 @@ def saying_it():
     report("not at night", whats_new.would_message(ME, state, noon.replace(hour=7)) == [])
     first = whats_new.would_message(ME, state, noon)
     report("due tomorrow is worth a message, once", [m["task"] for m in first] == [task["id"]] and first[0]["buttons"] and whats_new.would_message(ME, state, noon) == [])
+    emails_worth_a_message(noon)
+
+
+def emails_worth_a_message(noon):
+    fresh(first=False)
+    far = str(TODAY + timedelta(days=9))
+
+    def email(n, task=None, **more):
+        about = {"id": f"e{n}", "thread": "x", "sender": "Brickdeals", "address": "b@brickdeals.example", "subject": "Your lamp", "date": str(TODAY)}
+        return tasks.from_email(ME, task, {"title": "Desk lamp delivery", "kind": "delivery", "state": "waiting", "heading": "Ordered", "now": "It is ordered", "due": far, "part": 0, "number": "A77", **more}, about)[0]
+    clock = datetime.combine(TODAY, datetime.now().time())
+    window, home_settings.ASSISTANT["message_window"] = home_settings.ASSISTANT["message_window"], ["00:00", "23:59"]
+    state = whats_new.load(ME)
+    worth = lambda now=clock: [(m["task"], m["reason"]) for m in whats_new.would_message(ME, state, now)]
+    tasks.add(ME, "Buy milk")
+    lamp = email(1)["id"]
+    report("a new task from an email is worth a message, once, and their own isn't", worth() == [(lamp, "email")] and worth() == [])
+    email(2, lamp, heading="Shipped", now="It has shipped")
+    report("so is progress", worth() == [(lamp, "email")] and worth() == [])
+    email(3, lamp, heading="Still shipped", now="It has shipped")
+    report("but not an email that says nothing new", worth() == [])
+    email(4, lamp, heading="Out for delivery", now="It is on the van", due=str(TODAY))
+    report("due today and progress is one message", worth() == [(lamp, f"due {TODAY}")] and worth() == [])
+    done = email(5, lamp, state="finished", heading="Delivered", now="It was delivered")
+    got = whats_new.would_message(ME, state, clock)
+    report("delivered is worth one too, and still counts when it is sent", done["state"] == "done" and [m["reason"] for m in got] == ["email"] and Away.counts(done, got[0]), (done["state"], got))
+    other = email(6, title="Chair delivery", number="B12")["id"]
+    message = whats_new.would_message(ME, state, clock)[0]
+    closed = tasks.change(ME, other, "done")
+    report("not what they closed themselves meanwhile", not Away.counts(next(x for x in tasks.load(ME) if x["id"] == other), message), closed["state"])
+    email(7, title="Table delivery", number="C12")
+    whats_new.told(ME, {"tasks": {x["id"]: x["news"] for x in tasks.load(ME)}, "news": [], "notes": False}, "Kitchen")
+    report("not what they have heard already", worth() == [])
+    email(8, title="Shelf delivery", number="D12")
+    report("not after more than a day", worth(clock + timedelta(days=2)) == [])
+    whats_new.ignore(ME, "Brickdeals")
+    state = whats_new.load(ME)
+    report("not from a sender that they ignore", worth() == [])
+    whats_new.heed(ME, "brickdeals")
+
+    # found before the hours for messages begin
+    with whats_new.changing(ME) as state:
+        state["last"], state["messages"] = f"{TODAY}T07:00:00", []
+    home_settings.ASSISTANT["message_window"] = ["09:00", "21:30"]
+    at, count = datetime.combine(TODAY, datetime.min.time()), lambda: len(whats_new.load(ME)["messages"])
+    engines.looks.begun = {}
+    engines.looks.held(ME, at.replace(hour=8, minute=59))
+    early = count()
+    engines.looks.held(ME, at.replace(hour=9))
+    first = count()
+    engines.looks.held(ME, at.replace(hour=9, minute=1))
+    report("what was found at seven is worth a message at nine", (early, first, count()) == (0, 1, 1), (early, first, count()))
+    home_settings.ASSISTANT["message_window"] = window
 
 
 def _refused(work, kind=tasks.Refused):

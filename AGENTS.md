@@ -58,6 +58,11 @@ Echo Dot or web page -> voice/server.py -> rules (agent/quick.py) ---------> dev
 | `voice/looks.py`, `agent/mailbox.py`, `agent/judging.py`, `agent/whats_new.py` | The looks at email and calendar. `looks.py` decides when and gives way (`step_aside()`), `mailbox.py` reads one person's account, `judging.py` is the form and its checks, `whats_new.py` keeps `state.bin` and words "what's new?" without the model. `tasks.from_email()` is the only way an email changes the list. On for everyone who has connected Google (`begin_for_new()` puts them in `"assistant": {"people"}`); whoever switches it off goes in `"off"` and it stays off. Before a new task is made, `judging.review()` compares it with everything that is on the list. An email older than what a task knows only goes in its history. Once a day after 3:00, `Looks.doubt()` compares tasks that look alike (`judging.pairs()`, `judging.doubt()`) and only notes a question. It is asked at the end of "what's new?", and `whats_new.reply_to()` understands the answer without the model. Then `tasks.join()`, `split()` or `keep_apart()`. `tasks._correct()` keeps what people corrected, in `corrections.bin`. Things count as told only after the reply was heard to the end (`Engines.told()`) |
 | `voice/away.py` | What the phone app and Telegram share: stopping, old messages, whose "yes" it is, their timers. Their place names are in `timers.AWAY` |
 | `voice/phone.py`, `voice/push.py`, `voice/web-phone/` | The phone app: its own server on port 8095, reached only through `tailscale serve`, and its alerts. Never put settings, logs or accounts there. Keys and push addresses are in `agent/data/phone.bin`: never print them |
+| `voice/passkey.py` | Checks a Face ID approval from the phone, over one exact thing and once |
+| `voice/mailing.py` | Drafts of emails that wait for an approval in the phone app |
+| `voice/sending.py` | Hands an approved email to the sending program and asks what became of it |
+| `set_up.py`, `Set up.cmd` | The guided setup for everything that needs a permission. It reads what is done from the files, and keeps nothing of its own |
+| `sender/` | The sending program, the only one with Google's permission to send. It runs as LOCAL SERVICE from `Program Files` and sends only what a phone signed. A change here or in `voice/passkey.py` works only after running `Set up sending.cmd` again. Never add a way around the signature, and never let the model send |
 | `voice/telegram.py` | Telegram: linking, questions, buttons and messages it starts itself. The token is in `agent/data/telegram.bin`: never print it |
 | `voice/helper_voice.py` | The setup assistant on the Echos. Code reads out a change and takes the "yes", never the model. Only a known voice can change settings, and none that protect something (`CHANGES`). `Hearing.entry()` leaves out what mustn't be said aloud |
 | `voice/looking.py` | Research that takes longer than the person waits: it goes on in the background, gives way, and says the answer later |
@@ -103,6 +108,7 @@ Run the tests from `voice`:
 | `tests/test_looks.py` | No. Looks at email and "what's new?", with made-up emails. Tests never use real email |
 | `tests/judge_emails.py` | Yes. How well the model judges made-up emails |
 | `tests/test_phone.py`, `tests/test_telegram.py` | No. With `--show` they serve the pages with made-up data, on ports 8096 and 8094 |
+| `tests/test_sending.py`, `tests/test_set_up.py` | No. Sending and the guided setup, with a made-up Google, Tailscale and phone. Tests never use port 8097, where the real sending program is |
 | `tests/test_tasks.py` | No. With `model` it tries ordinary sentences, and needs it |
 | `tests/test_research.py` | No. With `model` it finds its way on made-up websites, and needs it |
 | `tests/test_helper_voice.py` | No. With `model` it asks the voice assistant, and needs it |

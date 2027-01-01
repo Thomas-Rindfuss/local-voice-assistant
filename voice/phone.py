@@ -11,6 +11,7 @@ It is a small server of its own inside this one, on another port. So settings, r
 
 import asyncio
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -32,8 +33,11 @@ from starlette.datastructures import MutableHeaders
 
 import home_agent
 import home_settings
+import mailing
+import passkey
 import push
 import qr
+import sending
 import speech
 import tasks
 import tasks_page
@@ -47,6 +51,7 @@ PORT = 8095
 WEB = Path(__file__).resolve().parent / "web-phone"
 FILES = {"": "index.html", **{n: n for n in ("app.js", "sw.js", "style.css", "mic.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png")}}
 CODE_S = 600
+ALLOW_S = 900  # for Google's own page
 WAIT_S = 25  # how long a request for news about the chat is held open
 CHECK_S = 30
 MOST_KEPT = 60  # messages in the chat
@@ -55,10 +60,15 @@ VOICE_S = 60
 VOICE_BYTES = VOICE_S * 32_000 + 32_000
 UNSEEN_S = 4  # an answer that nobody has looked at for so long is worth an alert
 HERE_S = 8  # the app was open just now
+FOLLOW_S = 0.5  # how often it asks what became of an email
+MISSING_S, SILENT_S = 10, 120  # how long until an email counts as lost: the sending program answers but doesn't know it, or doesn't answer
 KEEP_ALERT_S = 12 * 3600  # for a phone that is off
 TAILSCALE = Path(r"C:\Program Files\Tailscale\tailscale.exe")
 RETRY_S = 30  # when the port is taken
 ASK_TAILSCALE_S = 15  # not more often than this
+
+ADD_PASSKEY = {"what": "Set up Face ID for emails"}
+WRITING = "working"
 
 log = logging.getLogger("voice.phone")
 router = APIRouter()  # for the Settings page, on the main server
@@ -93,12 +103,31 @@ class Chat:
 
 
 def for_page(message: dict) -> dict:
-    return {k: message[k] for k in ("id", "by", "text", "at", "state", "version")} | {"yours": message.get("yours", ""), "tasks": message.get("tasks", [])}
+    return {k: message[k] for k in ("id", "by", "text", "at", "state", "version")} | {"yours": message.get("yours", ""), "tasks": message.get("tasks", []), "drafts": message.get("drafts", [])}
 
 
 def ask_tailscale(*words) -> dict:
     found = subprocess.run([str(TAILSCALE), *words, "--json"], capture_output=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(found.stdout or b"{}")
+
+
+def tailscale_now(ask=ask_tailscale, before="") -> tuple[dict, str]:
+    """Whether Tailscale is there and shares the app, and the app's name on the network. before: what that name was."""
+    found = {"installed": TAILSCALE.exists() or ask is not ask_tailscale, "on": False, "shared": False, "public": False, "other": False}
+    if not found["installed"]:
+        return found, ""
+    try:
+        status, serving = ask("status"), ask("serve", "status")
+        name = str((status.get("Self") or {}).get("DNSName") or "").rstrip(".").lower()
+        found["on"] = status.get("BackendState") == "Running"
+        ways = (serving.get("Web") or {}).get(f"{name}:443", {}).get("Handlers") or {}
+        found["shared"] = str((ways.get("/") or {}).get("Proxy", "")).rstrip("/") in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+        found["other"] = bool(ways) and not found["shared"]  # something of their own is at this address
+        found["public"] = bool((serving.get("AllowFunnel") or {}).get(f"{name}:443"))
+        return found, name if name.endswith(".ts.net") else ""
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        log.warning("Tailscale didn't answer")
+        return found, before  # it may only be busy
 
 
 class Phone(Away):
@@ -114,6 +143,11 @@ class Phone(Away):
         self.here = {}  # whose -> when the app was open last
         self.asked, self.later = {}, {}  # as in telegram.py
         self.soon, self.saving = set(), asyncio.Lock()
+        self.mailing, self.once, self.writing = getattr(engines, "mailing", None), {}, {}  # once: (whose, which email) -> (a number for one approval, the version, until when)
+        self.following, self.ended, self.allowing = set(), {}, {}  # emails on their way, what became of the last ones, and who is at Google to allow sending
+        self.adding_until = {}  # whose -> until when another phone may set up Face ID
+        if self.mailing:
+            self.mailing.phone = self
         self.added, self.adding = {}, asyncio.Lock()  # the phone's own number for a new task -> the task, so that a second try doesn't add it twice
         self.load()
 
@@ -152,21 +186,7 @@ class Phone(Away):
         if not again and time.monotonic() - self._asked_tailscale < ASK_TAILSCALE_S:
             return
         self._asked_tailscale = time.monotonic()
-        found = {"installed": TAILSCALE.exists() or self._ask is not ask_tailscale, "on": False, "shared": False, "public": False}
-        address = ""
-        if found["installed"]:
-            try:
-                status, serving = self._ask("status"), self._ask("serve", "status")
-                name = str((status.get("Self") or {}).get("DNSName") or "").rstrip(".").lower()
-                found["on"] = status.get("BackendState") == "Running"
-                ways = (serving.get("Web") or {}).get(f"{name}:443", {}).get("Handlers") or {}
-                found["shared"] = str((ways.get("/") or {}).get("Proxy", "")).rstrip("/") in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
-                found["public"] = bool((serving.get("AllowFunnel") or {}).get(f"{name}:443"))
-                address = name if name.endswith(".ts.net") else ""
-            except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-                log.warning("Tailscale didn't answer")
-                address = self.address  # it may only be busy
-        self.sharing, self.address = found, address
+        self.sharing, self.address = tailscale_now(self._ask, self.address)
 
     # ---- who ----
 
@@ -192,6 +212,7 @@ class Phone(Away):
         self.state["links"][key] = old if old and old["login"] == login else {"login": login, "name": name[:60], "since": datetime.now().isoformat(timespec="seconds"), "phones": []}
         if not old or old["login"] != login:
             self.chats.pop(key, None)  # it was somebody else's
+        self.adding_until[key] = time.monotonic() + CODE_S
         await self.save()
         return key
 
@@ -202,6 +223,86 @@ class Phone(Away):
         if chat := self.chats.pop(key, None):
             chat.changed.set()
         await self.save()
+
+    # ---- emails to approve ----
+
+    def may_add(self, key: str) -> bool:
+        """Whether a phone may set up Face ID now: the first one, or one that was linked with a code just now. Otherwise whoever has the phone could add their own."""
+        return not self.state["links"][key].get("passkeys") or time.monotonic() < self.adding_until.get(key, 0)
+
+    async def tell_draft(self, key: str, number: int, version: int):
+        """Once they aren't looking at the app any more, unless they have seen it there."""
+        while time.monotonic() - self.here.get(key, -HERE_S) < HERE_S:
+            await asyncio.sleep(1)
+            if self.once.get((key, number), ("", 0, 0))[1] == version:
+                return  # they have it open
+        with contextlib.suppress(mailing.Refused, push.Trouble):
+            draft = await asyncio.to_thread(mailing.find, key, number, version)
+            await self.alert(key, "An email is waiting for your approval.", f"Email to {draft['name'] or draft['to'][0]}: {draft['subject']}", f"/#draft={number}", f"draft{number}")
+
+    async def follow(self, key: str, number: int, going: str):
+        """Until the sending program says what became of it."""
+        if going in self.following:
+            return
+        self.following.add(going)
+        try:
+            missing = silent = None  # since when
+            while True:
+                try:
+                    found, silent = (await asyncio.to_thread(sending.ask, "state", id=going))["state"], None
+                except mailing.Refused:
+                    found, silent = "", silent or time.monotonic()
+                missing = missing or time.monotonic() if found == "missing" else None
+                if silent and time.monotonic() - silent > SILENT_S:
+                    found = "unclear"
+                elif missing and time.monotonic() - missing < MISSING_S:
+                    found = ""
+                if found == "sent" or found in sending.BECAME:
+                    break
+                await asyncio.sleep(FOLLOW_S)
+            self.ended = dict([*self.ended.items(), (going, found)][-50:])
+            draft = await asyncio.to_thread(mailing.settle, key, number, going, found, sending.BECAME.get(found, ""))
+            if draft and found == "sent":
+                self.chat(key).add("it", f"Sent to {draft['name'] or draft['to'][0]}: {draft['subject']}", seen=True)
+            if found != "sent":  # also if the app was open just now: they may have put the phone away
+                with contextlib.suppress(push.Trouble):
+                    await self.alert(key, "It isn’t clear whether an email was sent." if found in ("unclear", "missing") else "An email wasn’t sent.", sending.BECAME[found], f"/#draft={number}", f"draft{number}")
+        except (mailing.Refused, tasks.Refused, OSError) as e:
+            log.warning("it isn't known yet what became of email %d: %s", number, type(e).__name__)  # tidy() tries again
+        finally:
+            self.following.discard(going)
+
+    async def rewrite(self, key: str, number: int, version: int, words: str):
+        """After a comment. The model does one thing at a time."""
+        trouble = ""
+        try:
+            async with self.engines.agent_lock:
+                self.engines.make_room()
+                made = await self.mailing.comment(key, number, version, words)
+            self.later_on(self.tell_draft(key, number, made["version"]))
+        except (mailing.Refused, tasks.Refused) as e:
+            trouble = str(e)
+        except Exception as e:
+            log.warning("a new version of an email couldn't be written: %s", type(e).__name__)
+            trouble = "I couldn’t write a new version. Please try again."
+        finally:
+            self.writing.pop((key, number), None)
+            if trouble:
+                self.writing[key, number] = trouble
+
+    def edited(self, key: str, number: int, version: int, given: dict):
+        """What they changed themselves. An answer always goes back to where the email came from."""
+        draft = mailing.find(key, number, version)
+        text, subject = mailing.clean(given.get("text"), mailing.MOST_TEXT), mailing.clean(given.get("subject"), mailing.MOST_SUBJECT, lines=False)
+        to, known = draft["to"][0] if draft["reply"] else mailing.address_in(str(given.get("to") or "")), draft["known"]
+        if not text or not subject:
+            raise mailing.Refused("An email needs a subject and some text.")
+        if not to:
+            raise mailing.Refused("That isn’t an email address.")
+        if to not in draft["to"]:
+            known = {to: self.mailing.known(key, to)}
+        self.writing.pop((key, number), None)
+        mailing.new_version(key, number, version, "you", text=text, subject=subject, to=[to], known=known, typed=mailing.typed(draft, subject, text), **({} if to in draft["to"] else {"name": "", "called": ""}))
 
     # ---- alerts ----
 
@@ -354,6 +455,8 @@ class Phone(Away):
                 if time.monotonic() - drawn > 0.25:  # not for every word
                     drawn = time.monotonic()
                     chat.change(reply, text=so_far.strip())
+            if self.mailing:  # what was written at home isn't from this answer
+                self.mailing.made = [m for m in self.mailing.made if m[0] != key]
             how, said = await self.think(key, message["text"], came, came, stop, saw)
         except Exception:
             if reply:
@@ -369,8 +472,11 @@ class Phone(Away):
             words = {"late": TOO_LONG, "stale": f"I couldn’t get to this within {STALE_S // 60} minutes, so I haven’t done anything. Send it again if you still want it."}.get(how, said or "Stopped.")
             return chat.change(reply, text=words, state="failed" if how != "stopped" else "stopped")
         # What it was about counts as told once it was on the screen (seen).
-        heard = self.engines.heard.pop(self.place, [])
-        chat.change(reply, text=said[:4 * MOST_TEXT] or "Done.", state="done", heard=heard, tasks=[n for who, what in heard if who == key for n in what.get("tasks", {})][:8])
+        heard, drafts = self.engines.heard.pop(self.place, []), []
+        if self.mailing:
+            drafts = list(dict.fromkeys(n for who, n in self.mailing.made if who == key))[-3:]
+            self.mailing.made = [m for m in self.mailing.made if m[0] != key]
+        chat.change(reply, text=said[:4 * MOST_TEXT] or "Done.", state="done", heard=heard, drafts=drafts, tasks=[n for who, what in heard if who == key for n in what.get("tasks", {})][:8])
         self.engines.replied(self.place)
         self.shown[key] = time.time()
         self.later_on(self.if_unseen(key, reply))
@@ -404,9 +510,19 @@ class Phone(Away):
 
     # ---- what it starts itself ----
 
+    async def tidy(self):
+        """Emails that nobody answered are deleted after a day, also if nothing else happens."""
+        for key in list(self.state["links"]):
+            with contextlib.suppress(mailing.Refused, tasks.Refused, OSError):
+                await asyncio.to_thread(mailing.tidy, key)
+                for d in await asyncio.to_thread(mailing.load, key):
+                    if d.get("going"):
+                        self.later_on(self.follow(key, d["id"], d["going"]))
+
     async def send_news(self):
         while True:
             await asyncio.sleep(CHECK_S)
+            await self.tidy()
             for key in [k for k in self.state["links"] if self.reaches(k) and time.monotonic() >= self.later.get(k, (0, 0))[0]]:
                 try:
                     await self.tell(key)
@@ -436,7 +552,7 @@ class Phone(Away):
         if fresh:
             task = items.get(fresh[0]["task"]) if len(fresh) == 1 else None
             detail = f"{task['title']}. {task['now']}" if task else fresh[0]["text"] if len(fresh) == 1 else f"{len(fresh)} things: " + ", ".join(items[m["task"]]["title"] if m["task"] is not None else m["text"] for m in fresh)
-            if not await self.alert(key, "One thing needs you." if len(fresh) == 1 else f"{len(fresh)} things need you.", detail, f"/#task={task['id']}" if task else "/", "news"):
+            if not await self.alert(key, self.in_short(fresh), detail, f"/#task={task['id']}" if task else "/", "news"):
                 return
         for m in waiting:
             await asyncio.to_thread(self.mark, key, m)
@@ -459,7 +575,10 @@ class Phone(Away):
 
     def home(self, key: str) -> dict:
         """The first screen."""
-        found = {"trouble": "", "questions": [], "news": [], "tasks": [], "finished": []}
+        found = {"trouble": "", "questions": [], "news": [], "tasks": [], "finished": [], "drafts": []}
+        if self.mailing:
+            with contextlib.suppress(mailing.Refused):
+                found["drafts"] = [{k: d[k] for k in ("id", "version", "to", "name", "subject")} | {"going": bool(d.get("going"))} for d in mailing.load(key)]
         try:
             state = whats_new.load(key)
             found["news"] = [{"id": n["id"], "sender": n["sender"], "text": whats_new.spoken(n["text"], date.today())} for n in state["news"]
@@ -584,7 +703,7 @@ async def me(request: Request):
         phone.state["key"] = push.new_key()
         await phone.save()
     return {"linked": True, "login": request.state.login, "name": phone.people()[key] or "", "push": push.b64(push.point(push.load_key(phone.state["key"]))),
-            "phones": len(phone.state["links"][key]["phones"]), "details": phone.state["details"]}
+            "phones": len(phone.state["links"][key]["phones"]), "details": phone.state["details"], "face": bool(phone.mailing) and phone.may_add(key)}
 
 
 @app.post("/api/link")
@@ -762,6 +881,161 @@ async def alerts(request: Request):
     except (OSError, tasks.Refused):
         return JSONResponse({"error": "It couldn’t be saved."}, 500)
     return {"ok": True}
+
+
+# ---- emails that wait for an approval (mailing.py), and handing an approved one over (sending.py) ----
+
+def _mail(request: Request) -> tuple:
+    phone, key = _phone(request), _key(request)
+    if not phone.mailing:
+        raise HTTPException(404, "Emails aren’t possible here.")
+    phone.here[key] = time.monotonic()
+    return phone, key
+
+
+async def _mailing(work, *given):
+    try:
+        return await asyncio.to_thread(work, *given)
+    except mailing.Changed as e:
+        return JSONResponse({"error": str(e), "changed": True}, 409)
+    except (mailing.Refused, passkey.Refused, tasks.Refused) as e:
+        return _bad(str(e))
+    except OSError:
+        return JSONResponse({"error": "It couldn’t be saved."}, 500)
+
+
+@app.get("/api/passkey")
+async def ready_for_passkey(request: Request):
+    phone, key = _phone(request), _key(request)
+    if not phone.may_add(key):
+        return _bad("Face ID is set up already. For another phone, or to set it up again, press “Link a phone” on the Settings page on the PC and scan the code.")
+    once = phone.once[key, "passkey"] = (secrets.token_urlsafe(24), 0, time.monotonic() + passkey.GOOD_FOR_S)
+    user = hashlib.sha256(f"approve {key} {once[0]}".encode()).digest()[:16]  # a new one each time, so that it never takes the place of another phone's
+    return {"challenge": push.b64(passkey.challenge(ADD_PASSKEY, once[0])), "user": push.b64(user)}
+
+
+@app.post("/api/passkey")
+async def add_passkey(request: Request):
+    phone, key, given = _phone(request), _key(request), await body_of(request)
+    once, _, end = phone.once.pop((key, "passkey"), ("", 0, 0))
+    if not phone.may_add(key) or not once or time.monotonic() > end:
+        return _bad("That took too long. Please try again.")
+    try:
+        fresh = passkey.new_phone(given, passkey.challenge(ADD_PASSKEY, once), f"https://{phone.address}")
+    except passkey.Refused as e:
+        return _bad(str(e))
+    link = phone.state["links"][key]
+    link["passkeys"] = [*link.get("passkeys", []), {**fresh, "since": datetime.now().isoformat(timespec="seconds")}][-MOST_PHONES:]
+    phone.adding_until.pop(key, None)
+    await phone.save()
+    log.warning("Face ID was set up on a phone")
+    return {"ok": True}
+
+
+@app.get("/api/drafts/{number}")
+async def draft(number: int, request: Request):
+    """The saved email itself, and what the phone has to sign for it."""
+    phone, key = _mail(request)
+    found = await _mailing(mailing.find, key, number)
+    if isinstance(found, JSONResponse):
+        return found
+    once = phone.once[key, number] = (secrets.token_urlsafe(24), found["version"], time.monotonic() + passkey.GOOD_FOR_S)
+    reply, phones = found["reply"], [p["id"] for p in phone.state["links"][key].get("passkeys", [])]
+    signs, (way, why) = push.b64(passkey.challenge(mailing.sealed(found), once[0])), await asyncio.to_thread(sending.way, key, found, phones) if not found.get("going") else ("", "")
+    if found.get("going"):
+        phone.later_on(phone.follow(key, number, found["going"]))
+    elif way == "send":
+        with contextlib.suppress(mailing.Refused):  # if it went away just now, approving says so
+            signs = (await asyncio.to_thread(sending.ask, "prepare", who=key, draft=mailing.sealed(found)))["challenge"]
+    return {**{k: found[k] for k in ("id", "version", "at", "account", "to", "name", "subject", "text", "by", "before")}, "said": found["said"][1:], "warnings": mailing.warnings(found), "working": phone.writing.get((key, number), ""),
+            "reply": reply and {k: reply[k] for k in ("from", "subject", "at", "text")}, "challenge": signs, "passkeys": phones, "way": way, "why": why, "note": found.get("note", ""), "going": found.get("going", ""), "may_add": phone.may_add(key)}
+
+
+@app.get("/api/going/{going}")
+async def on_its_way(going: str, request: Request):
+    """What became of an email that was approved: nothing yet, or the last word."""
+    phone, key = _mail(request)
+    there = phone.ended.get(going) or "" if any(d.get("going") == going for d in await asyncio.to_thread(mailing.load, key)) else phone.ended.get(going, "gone")
+    return {"state": there}
+
+
+@app.get("/allowed")
+async def allowed(request: Request, state: str = "", code: str = ""):
+    """Google sends them back here, after its own page where they allow sending. Only the sending program can use the answer."""
+    phone, key = _phone(request), _key(request)
+    whose, number, end = phone.allowing.pop(state, ("", 0, 0))
+    if whose != key or time.monotonic() > end:
+        return Response("That took too long, or it was opened twice. Go back to the app and tap Send it again.", 400, media_type="text/plain; charset=utf-8")
+    note = "Sending is allowed now. Nothing was sent yet: check the email once more, and tap Send it."
+    try:
+        if not code:
+            raise mailing.Refused("Google didn’t get your permission, so nothing was changed.")
+        await asyncio.to_thread(sending.ask, "allowed", who=key, state=state, code=code)
+        log.warning("sending was allowed at Google")
+    except mailing.Refused as e:
+        note = str(e)
+    with contextlib.suppress(mailing.Refused, tasks.Refused, OSError):
+        await asyncio.to_thread(mailing.remark, key, number, note)
+    return Response(status_code=303, headers={"Location": f"/#draft={number}"})
+
+
+@app.post("/api/drafts/{number}/{step}")
+async def decide(number: int, step: str, request: Request):
+    """approve, allow, decline, comment or edit. Only for the version that was on the screen."""
+    (phone, key), given = _mail(request), await body_of(request)
+    version = given.get("version")
+    if type(version) is not int or step not in ("approve", "allow", "decline", "comment", "edit"):
+        return _bad()
+    if phone.writing.get((key, number)) == WRITING:
+        return JSONResponse({"error": "A new version is being written.", "changed": True}, 409)
+    if step == "allow":
+        found = await _mailing(lambda: mailing.find(key, number, version) and sending.ask("allow", who=key))
+        if isinstance(found, JSONResponse):
+            return found
+        phone.allowing = {k: v for k, v in phone.allowing.items() if v[2] > time.monotonic()} | {found["state"]: (key, number, time.monotonic() + ALLOW_S)}
+        return {"url": found["url"]}
+    if step == "approve" and given.get("way") == "send":  # the sending program checks the signature, not this one
+        signed = {k: given.get(k) for k in ("id", "about", "client", "signature")}
+
+        def give(approved, going):
+            try:
+                return sending.ask("approve", who=key, draft=approved, given=signed, id=going)["id"]
+            except sending.Lost:  # it may have it. follow() finds out
+                return going
+        done = await _mailing(mailing.hand_over, key, number, version, give)
+        if not isinstance(done, JSONResponse):
+            phone.later_on(phone.follow(key, number, done))
+            return {"going": done}
+    elif step == "approve":  # a trial, but only if it still is one: this deletes the draft
+        found = await _mailing(mailing.find, key, number, version)
+        if isinstance(found, JSONResponse):
+            return found
+        way, why = await asyncio.to_thread(sending.way, key, found, [p["id"] for p in phone.state["links"][key].get("passkeys", [])])
+        if way != "trial":
+            return JSONResponse({"error": why or "This email can really be sent now. Check it again.", "changed": True}, 409)
+        once, shown_then, end = phone.once.pop((key, number), ("", 0, 0))  # good for one try
+        if not once or time.monotonic() > end or shown_then != version:
+            return JSONResponse({"error": "It was open for too long. Check it again.", "changed": True}, 409)
+
+        def check(approved):
+            one = next((p for p in phone.state["links"].get(key, {}).get("passkeys", []) if p["id"] == given.get("id")), None)
+            if not one:
+                raise passkey.Refused("Face ID isn’t set up for this phone.")
+            passkey.check(given, one, passkey.challenge(approved, once), f"https://{phone.address}")
+        done = await _mailing(mailing.approve, key, number, version, check)
+    elif step == "decline":
+        done = await _mailing(mailing.decline, key, number, version)
+    elif step == "edit":
+        done = await _mailing(phone.edited, key, number, version, given)
+    else:
+        words = given.get("words")
+        done = await _mailing(mailing.find, key, number, version)
+        if not isinstance(words, str) or not words.strip():
+            return _bad("Say what should be different.")
+        if not isinstance(done, JSONResponse) and phone.writing.get((key, number)) != WRITING:
+            phone.writing[key, number] = WRITING
+            phone.later_on(phone.rewrite(key, number, version, words))
+    return done if isinstance(done, JSONResponse) else {"ok": True}
 
 
 @app.get("/{name}")

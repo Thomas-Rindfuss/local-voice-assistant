@@ -5,6 +5,12 @@ What you would notice when using or setting up the assistant, newest first. The 
 
 ## 31 December 2026
 
+- **Fixed:** a new bill of $72.10 that is due on the 10th was told without its due date.
+- **One guided setup:** `Set up.cmd` goes through the phone app, Google, Face ID and sending, and goes on where you stopped. See [the README](README.md#set-up-the-phone-app-google-and-sending).
+- **Emails that you approve on your phone (experimental):** say "email Nina that I'm running late" and the assistant writes a draft. Your phone shows all of it, with **Send it**, **Comment**, **Edit** and **Decline**.
+  **Send it** asks for Face ID or your fingerprint. The AI model can't send anything: a separate program sends an email only after it has checked your phone's signature over exactly that email. Until you set it up it is a trial. See [Writing emails](README.md#writing-emails).
+- **Alerts for what it finds in your email:** your phone now also tells you about a new task and about progress, such as "shipped" or "delivered". Before, it did so only for what was due today or tomorrow. What one look finds comes as one alert,
+  and what it finds before your hours for messages comes when they begin.
 - **New name: Local Personal Agent.** It was called Local Voice Assistant. Old links to the repository still work. If the app on your phone still shows the old name, remove it from the Home Screen and add it again.
 - **Phone app (experimental):** put the assistant on your phone's Home Screen. It has your tasks, its questions with buttons, and the chat, typed or spoken, also away from home. Alerts only say that something needs you, unless you choose otherwise.
   It needs Tailscale, which is free for personal use. Off until you link a phone on the Settings page. See [Phone app](README.md#phone-app).

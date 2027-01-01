@@ -21,9 +21,11 @@ import google_tools as google
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 WAIT_S = 300
+LOCAL = "http://localhost:8099/google"  # where Google sends the browser back to, if one client is used for reading and for sending (set_up.py)
 VOICES = Path(__file__).resolve().parent / "data" / "voices"
 STEPS = f"""
-Google needs a free "app" of your own first. Do this once, signed in to the Google account to read.
+First you create an OAuth 2.0 Client ID on Google's website for developers, https://console.cloud.google.com
+Do this once, signed in to the Google account to read.
 It costs nothing. If Google offers a free trial or asks for a card, you can skip that.
 
  1. Open https://console.cloud.google.com/projectcreate and create a project, e.g. "Home assistant".
@@ -69,13 +71,16 @@ To undo it later, delete its file in agent\\google, and remove the app's access 
 
 def client() -> dict | None:
     google.FOLDER.mkdir(exist_ok=True)
-    files = sorted(google.FOLDER.glob("*.json"), key=lambda f: f.stat().st_mtime)
-    if not files:
-        return None
-    details = json.loads(files[-1].read_text(encoding="utf-8")).get("installed")
-    if not details:
-        sys.exit("That JSON file isn't for a Desktop app. Create a client of type Desktop app and use its file.")
-    return details
+    files = sorted(google.FOLDER.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for file in files:
+        found = json.loads(file.read_text(encoding="utf-8"))
+        if found.get("installed"):
+            return found["installed"]
+        if LOCAL in found.get("web", {}).get("redirect_uris", []):
+            return {**found["web"], "redirect": LOCAL}
+    if files:
+        sys.exit(f"The file from Google doesn't fit. It has to be for a Desktop app, or for a Web application with this redirect address: {LOCAL}")
+    return None
 
 
 def sign_in(details: dict, open_page=webbrowser.open) -> dict:
@@ -95,9 +100,13 @@ def sign_in(details: dict, open_page=webbrowser.open) -> dict:
         def log_message(self, *args):
             pass  # the address holds the sign-in code
 
-    server = HTTPServer(("127.0.0.1", 0), Page)
+    fixed = details.get("redirect")
+    try:
+        server = HTTPServer(("127.0.0.1", urlparse(fixed).port if fixed else 0), Page)
+    except OSError:
+        sys.exit(f"Another program uses port {urlparse(fixed).port}. Close it and try again." if fixed else "No port is free. Try again.")
     server.timeout = 1
-    redirect = f"http://127.0.0.1:{server.server_port}"
+    redirect = fixed or f"http://127.0.0.1:{server.server_port}"
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     open_page(AUTH_URL + "?" + urlencode({
         "client_id": details["client_id"], "redirect_uri": redirect, "response_type": "code", "state": state,

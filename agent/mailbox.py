@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
@@ -172,6 +172,48 @@ class Mailbox:
 
     def open(self, number: str) -> Email | None:
         return self._email(number, True)
+
+    # ---- for writing one ----
+
+    def me(self) -> str:
+        """The address of this account."""
+        return str(self._get("https://gmail.googleapis.com/gmail/v1/users/me/profile", google.GMAIL).get("emailAddress", "")).lower()
+
+    def _some(self, search: str, most: int, *headers) -> list[dict]:
+        """The headers of the newest emails that match."""
+        ids = [m["id"] for m in self._get(google.MESSAGES, google.GMAIL, maxResults=most, q=search).get("messages", [])]
+        with ThreadPoolExecutor(6) as pool:
+            return [google._head(m) for m in pool.map(lambda i: self._get(f"{google.MESSAGES}/{quote(i)}", google.GMAIL, format="metadata", metadataHeaders=list(headers)), ids)]
+
+    def people(self, name: str) -> dict:
+        """address -> {name, known}, for everyone who may be meant. known: they have written to that address before."""
+        found, name = {}, " ".join(re.sub(r"[^\w' -]", " ", name).split())[:60]
+        if not re.search(r"\w", name):
+            return {}
+        for search, known, headers in ((f"in:sent to:({name})", True, ("To", "Cc")), (f"from:({name}) -in:sent", False, ("From",))):
+            for head in self._some(search, 25, *headers):
+                for called, address in getaddresses([head.get(h.lower(), "")[:5000] for h in headers]):
+                    called, address = " ".join(called.split())[:60], address.strip().lower()
+                    if address and google._alike(name, called, re.sub(r"[@._+-]", " ", address)) >= 0.8:
+                        found.setdefault(address, {"name": called, "known": known})
+        return found
+
+    def wrote_to(self, address: str) -> bool:
+        return any(address == found.strip().lower() for head in self._some(f"in:sent to:{address}", 5, "To", "Cc") for _, found in getaddresses([head.get("to", "")[:5000], head.get("cc", "")[:5000]]))
+
+    def to_answer(self, address: str, about="") -> dict | None:
+        """The newest email from this address, with what an answer needs."""
+        about = " ".join(re.findall(r"[\w'-]+", about)[:8])
+        ids = [m["id"] for m in self._get(google.MESSAGES, google.GMAIL, maxResults=10, q=f"from:{address} -in:sent {about}".strip()).get("messages", [])]
+        # The search also finds somebody else who uses this address as their name, so the sender's own address decides.
+        number = next((i for i in ids if (e := self._email(i, False)) and e.address == address), None)
+        if not number:
+            return None
+        found = self._get(f"{google.MESSAGES}/{quote(number)}", google.GMAIL, format="full")
+        head = google._head(found)
+        return {"id": found["id"], "thread": found.get("threadId", ""), "message": head.get("message-id", "").strip()[:500], "references": " ".join(head.get("references", "").split())[-2000:],
+                "from": parseaddr(head.get("from", "")[:500])[1].lower(), "back": parseaddr(head.get("reply-to", "")[:500])[1].lower(), "subject": " ".join(head.get("subject", "").split())[:150],
+                "at": datetime.fromtimestamp(int(found["internalDate"]) / 1000).isoformat(timespec="minutes"), "text": new_words(found.get("payload", {}), head.get("subject", ""))[:6000]}
 
     # ---- Calendar ----
 

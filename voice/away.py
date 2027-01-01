@@ -17,6 +17,7 @@ import timers
 import whats_new
 from history import key_of
 from quick import close_off
+from speech import written
 
 STALE_S = 600
 MOST_WAITING = 5
@@ -112,7 +113,7 @@ class Away:
                             async for event in events:
                                 if more := event.get("data", ""):
                                     said += more
-                                    saw and saw(said)
+                                    saw and saw(written(said))
                 except TimeoutError:  # it didn't stop by itself
                     agent.messages.extend(close_off(agent.messages))
                 finally:
@@ -123,8 +124,8 @@ class Away:
         if late or stop.is_set():
             engines.told(self.place, False)
             self.forget(key)
-            return "late" if late else "stopped", said
-        return "said", said
+            return "late" if late else "stopped", written(said)
+        return "said", written(said)
 
     # ---- timers ----
 
@@ -148,7 +149,16 @@ class Away:
     @staticmethod
     def counts(task: dict | None, message: dict) -> bool:
         """Whether it is still worth sending: not finished, and not told since by voice."""
-        return bool(task) and task["state"] in tasks.ACTIVE and not (task["told"] and task["told"]["at"] > message["at"])
+        going = bool(task) and (task["state"] in tasks.ACTIVE or message["reason"] == whats_new.EMAIL and bool(whats_new.from_email(task)))
+        return going and not (task["told"] and task["told"]["at"] > message["at"])
+
+    @staticmethod
+    def in_short(messages: list) -> str:
+        """Without saying what it is about."""
+        n = len(messages)
+        if all(m["reason"] == whats_new.EMAIL for m in messages):
+            return "There is news about one thing." if n == 1 else f"There is news about {n} things."
+        return "One thing needs you." if n == 1 else f"{n} things need you."
 
     @staticmethod
     def mark(key: str, message: dict):

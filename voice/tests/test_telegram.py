@@ -267,7 +267,7 @@ async def main():
 
 
     # ---- messages it starts itself ----
-    def note(number, at=NOON + timedelta(hours=10), reason="due x", **more):
+    def note(number, at=NOON + timedelta(hours=11, minutes=59), reason="due x", **more):
         with whats_new.changing(who) as state:
             state["began"] = state["began"] or 1.0
             state["messages"].append({"at": at.isoformat(timespec="seconds"), "task": number, "rev": 1, "news": 1, "reason": reason, "text": "x", "buttons": [], **more})

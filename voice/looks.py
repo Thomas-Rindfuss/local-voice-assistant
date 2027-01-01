@@ -8,6 +8,7 @@ once its result is saved, so nothing is skipped after days without Google or the
 """
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -46,6 +47,7 @@ class Looks:
         self.hurried = {}  # whose list -> when it last looked before a routine
         self.wanted = {}  # whose list -> why, for what was asked just now
         self.compared = {}  # whose tasks were compared last, on which day
+        self.begun = {}  # whose -> the day whose hours for messages have begun
         self.anyway = []  # (whose list, email id): "look at it anyway" on the page
         self.retry, self.tried = {}, {}  # whose list -> (how often it failed, when to try again), and the last time slot that was tried
         self.quick = ThreadPoolExecutor(2)  # for what has to be known within a second
@@ -160,6 +162,7 @@ class Looks:
                     await asyncio.to_thread(self.begin_for_new)
                     for who in list(home_settings.ASSISTANT["people"]):
                         try:
+                            await asyncio.to_thread(self.held, who, datetime.now())
                             if why := await asyncio.to_thread(self.due, who, datetime.now()):
                                 await self.look(who, why)
                             elif await asyncio.to_thread(self.doubts_due, who, datetime.now()):
@@ -170,6 +173,16 @@ class Looks:
             except Exception:
                 log.exception("looking failed")
                 await asyncio.sleep(30)
+
+    def held(self, who: str, now: datetime):
+        """What was found before the hours for messages is worth one when they begin, and not only after the next look."""
+        begins = f"{now.date()}T{home_settings.ASSISTANT['message_window'][0]}"
+        if self.begun.get(who) == begins or f"{now:%Y-%m-%dT%H:%M}" < begins:
+            return
+        self.begun[who] = begins
+        with contextlib.suppress(whats_new.Unreadable), whats_new.changing(who) as state:
+            if state["last"]:
+                whats_new.would_message(who, state, now)
 
     def doubts_due(self, who: str, now: datetime) -> bool:
         """Once a day, at night, or later if the PC was asleep then. Not again on the same day if it fails."""
@@ -276,7 +289,7 @@ class Looks:
                 tasks.past_appointments(who)
                 tasks.ask_about(who)
                 whats_new.tidy(state, now.date())
-            note["messages"] = whats_new.would_message(who, state, now)
+            note["messages"] = whats_new.would_message(who, state, now) if not note["more"] else []  # all in one message, once it has read the rest
             note["seconds"] = round(time.time() - began)
             state["looks"] = [*state["looks"], {**note, "messages": len(note["messages"])}][-whats_new.KEEP_LOOKS:]
 

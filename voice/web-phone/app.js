@@ -68,8 +68,11 @@ async function follow(hash) {  // where an alert leads
   if (!me?.linked) return;
   history.replaceState(null, "", "/");
   if (hash === "#chat") return go("chat");
-  $("sheet").close(); go("home");
+  $("sheet").close();
   const number = Number(/^#task=(\d+)$/.exec(hash)?.[1]);
+  const mail = Number(/^#draft=(\d+)$/.exec(hash)?.[1]);
+  go(mail ? "chat" : "home");
+  if (mail) return openDraft(mail);
   if (number) { await showHome(); const task = [...home?.tasks || [], ...home?.finished || []].find(t => t.id === number); if (task) openTask(task); }
 }
 
@@ -103,12 +106,112 @@ function showSetup() {
       h("div", { cls: "row" }, h("button", { cls: "btn primary", onclick: doing(alertsOn) }, "Allow alerts"), h("button", { cls: "btn", onclick: () => { localStorage.noAlerts = 1; showSetup(); } }, "Not now"))),
   ].filter(Boolean));
 }
-$("options").onclick = () => {
+$("options").onclick = doing(async () => {
+  me = await api("GET", "me").catch(() => me);
+  const add = me.face && window.PublicKeyCredential && await api("GET", "passkey").catch(() => null);
   const flip = (title, about, on, change) => { const b = h("button", { cls: "toggle", role: "switch", "aria-checked": String(on), "aria-label": title, onclick: async () => { b.disabled = true; try { await change(b.getAttribute("aria-checked") !== "true"); b.setAttribute("aria-checked", String(b.getAttribute("aria-checked") !== "true")); } catch (e) { toast(e.message); } b.disabled = false; } }); return h("div", { cls: "switch" }, h("div", {}, h("b", {}, title), h("span", { cls: "dim small" }, about)), b); };
   openSheet("Options", canAlert && (installed || !apple) ? flip("Alerts on this phone", "For timers, reminders and what needs you.", subscribed, on => on ? alertsOn() : alertsOff()) : h("p", { cls: "dim" }, "For alerts, open the app from your Home Screen."),
     flip("Read answers aloud", "In the chat, while the app is open.", !!localStorage.aloud, async on => { if (on) { speaker(); localStorage.aloud = 1; } else { delete localStorage.aloud; hush(); } }),
+    add && h("section", { cls: "stack" }, h("button", { cls: "btn", onclick: doing(async () => { await addFace(add); $("sheet").close(); }) }, "Set up Face ID for emails"), h("p", { cls: "dim small" }, "You approve each email that the assistant writes for you with it.")),
     h("p", { cls: "dim small" }, `Linked${me.name ? ` to ${me.name}` : ""} as ${me.login}. Settings, routines and the activity log are only on the PC.`));
-};
+});
+
+// ---- an email that waits for an approval. What is shown is what the PC has saved, and Face ID signs exactly that ----
+const bytes = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const letters = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const noFace = x => x instanceof DOMException ? new Error(["NotAllowedError", "AbortError"].includes(x.name) ? "Not approved. Nothing was sent." : `The phone couldn’t do that (${x.name}).`) : x;
+async function addFace(add) {  // add: from GET passkey, before the tap
+  try {
+    const made = await navigator.credentials.create({ publicKey: { challenge: bytes(add.challenge), rp: { id: location.hostname, name: "Local Personal Agent" }, user: { id: bytes(add.user), name: "Approve emails", displayName: "Approve emails" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }], authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "preferred", userVerification: "required" }, timeout: 120000 } });
+    await api("POST", "passkey", { id: letters(made.rawId), key: letters(made.response.getPublicKey()), client: letters(made.response.clientDataJSON) });
+  } catch (x) { throw x instanceof DOMException ? new Error("Face ID wasn’t set up.") : x; }
+  me.face = false; toast("Face ID is set up");
+}
+let draftOpen = null, draftTimer = null;  // what is on the screen, and when it is looked at again
+function closeDraft() { draftOpen = null; clearTimeout(draftTimer); }
+const onTheirWay = new Set();
+async function onItsWay(d, going) {  // in the background. That it was sent is a line in the chat, so nothing needs to be closed
+  closeDraft(); $("sheet").close(); toast("Sending…");
+  if (onTheirWay.has(going)) return;
+  onTheirWay.add(going);
+  for (let state = ""; ;) {
+    try { state = (await api("GET", "going/" + going)).state; } catch { /* the next try */ }
+    if (state) {
+      onTheirWay.delete(going); showHome();
+      if (state === "sent") return toast(`Sent to ${d.name || d.to[0]}`);
+      return $("sheet").open || recording ? toast("The email wasn’t sent. Look under Tasks.") : openDraft(d.id);  // it says why
+    }
+    await new Promise(r => setTimeout(r, 500));
+  }
+}
+const ofDraft = (now, f, ms) => { if (draftOpen === now) { clearTimeout(draftTimer); draftTimer = setTimeout(f, ms); } };
+async function openDraft(id, said, { quiet, kept } = {}) {  // quiet: it looks again by itself. kept: what they had typed when the email changed
+  const was = draftOpen;
+  let d, add = null;
+  try { d = await api("GET", "drafts/" + id); if (!d.passkeys.length || d.may_add) add = await api("GET", "passkey"); }  // before the tap, because an iPhone asks for Face ID only right after one
+  catch (x) {
+    if (quiet && (draftOpen !== was || x.status !== 409)) return ofDraft(was, () => openDraft(id, "", { quiet }), 3000);
+    toast(x.message); if (x.status === 409) { $("sheet").close(); showHome(); } return;
+  }
+  if (quiet) {  // in the meantime they may have closed it, or begun to do something
+    if (draftOpen !== was || !was) return;
+    if (was.busy() || d.working === "working" && was.like === JSON.stringify([d.version, d.working])) return ofDraft(was, was.look, 1500);
+  }
+  const again = e => { if (e.status === 409) openDraft(id, "", { kept: { words: comment.hidden ? "" : words.value, mail: edit.hidden ? null : { subject: subject.value, text: text.value, to: to.value } } }); throw e; };
+  const post = (step, more) => api("POST", `drafts/${id}/${step}`, { version: d.version, ...more }).catch(again);
+  const now = { like: JSON.stringify([d.version, d.working]), asking: false };
+  const setUp = doing(async () => { now.asking = true; clearTimeout(draftTimer); try { await addFace(add); } finally { await openDraft(id); } });
+  const approve = doing(async () => {
+    let got;
+    if (d.way === "allow") {  // Google's own page, and then back to this email. A link, because a phone opens another site only right after a tap
+      const { url } = await post("allow");
+      closeDraft();
+      return openSheet("Allow sending first", h("p", {}, "Google hasn’t allowed the assistant’s sending program to send emails from your account yet. You do that once, on Google’s own page."),
+        h("p", { cls: "dim" }, "It asks for two things: to send email, and to see your address. It can’t read your email. Google may say that the app isn’t verified. That is because it is your own: choose Advanced, then go on."),
+        h("p", { cls: "dim" }, "Nothing is sent by this. Your email waits, and you check it again afterwards."),
+        h("a", { cls: "btn primary link", href: url }, "Go to Google"), h("button", { cls: "btn", onclick: () => openDraft(id) }, "Not now"));
+    }
+    now.asking = true; clearTimeout(draftTimer);
+    let done;
+    try {
+      got = await navigator.credentials.get({ publicKey: { challenge: bytes(d.challenge), rpId: location.hostname, allowCredentials: d.passkeys.map(p => ({ type: "public-key", id: bytes(p) })), userVerification: "required", timeout: 120000 } });
+      done = await post("approve", { way: d.way, id: letters(got.rawId), about: letters(got.response.authenticatorData), signature: letters(got.response.signature), client: letters(got.response.clientDataJSON) });
+    } catch (x) { if (x.status !== 409) await openDraft(id); throw noFace(x); }
+    closeDraft(); showHome();
+    if (done.going) return onItsWay(d, done.going);
+    $("sheet").close(); toast("Approved as a trial. Nothing was sent.");
+  });
+  const words = h("textarea", { rows: 2, maxlength: 1000, placeholder: "Make it shorter, say Thursday instead…", "aria-label": "Your comment" });
+  const comment = h("section", { cls: "stack", hidden: true }, words, h("button", { cls: "btn primary", onclick: doing(async () => { if (!words.value.trim()) return words.focus(); await post("comment", { words: words.value }); await openDraft(id); }) }, "Write a new version"));
+  const to = h("input", { type: "email", value: d.to[0], "aria-label": "To", disabled: !!d.reply }), subject = h("input", { type: "text", value: d.subject, maxlength: 150, "aria-label": "Subject" }), text = h("textarea", { rows: 9, maxlength: 5000, "aria-label": "Text" }, d.text);
+  const edit = h("section", { cls: "stack", hidden: true }, to, subject, text, h("button", { cls: "btn primary", onclick: doing(async () => { await post("edit", { to: to.value, subject: subject.value, text: text.value }); await openDraft(id, "Saved. Check it, and then approve it."); }) }, "Save the changes"));
+  const show = (one, field) => () => { const on = one.hidden; comment.hidden = edit.hidden = true; one.hidden = !on; send.hidden = on || d.way === "off"; if (on) { field.focus(); one.scrollIntoView({ block: "nearest" }); } };
+  const busy = d.working === "working";
+  const send = !window.PublicKeyCredential ? h("p", { cls: "notice bad" }, "This phone can’t approve emails, because Face ID or a fingerprint isn’t possible here.")  // hidden while something is being changed, because it approves what is saved
+    : h("button", { cls: "btn primary", onclick: d.passkeys.length ? approve : setUp }, d.passkeys.length ? "Send it" : "Set up Face ID to approve it");
+  if (d.way === "off") send.hidden = true;
+  const changed = d.before && (d.before.text !== d.text || d.before.subject !== d.subject || d.before.to.join() !== d.to.join());
+  if (d.going) return onItsWay(d, d.going);
+  openSheet("Email to approve", d.note && h("p", { cls: "notice" }, d.note), said && h("p", { cls: "notice" }, said), busy && h("p", { cls: "notice", role: "status" }, "Writing a new version…"), d.working && !busy && h("p", { cls: "notice bad" }, d.working),
+    d.warnings.length > 0 && h("div", { cls: "notice bad" }, d.warnings.map(w => h("p", {}, w))),
+    h("div", { cls: "card mail" }, h("p", { cls: "small" }, h("span", { cls: "dim" }, "From "), d.account), h("p", {}, h("span", { cls: "dim" }, "To "), h("b", {}, d.to.join(", ")), d.name && h("span", { cls: "dim" }, ` (${d.name})`)),
+      h("p", {}, h("span", { cls: "dim" }, "Subject "), h("b", {}, d.subject)), h("div", { cls: "letter" }, d.text)),
+    d.reply && h("details", {}, h("summary", {}, `Answers “${d.reply.subject}”`), h("div", { cls: "stack" }, h("p", { cls: "dim small" }, `From ${d.reply.from}, ${day(d.reply.at)}, ${clock(d.reply.at)}`), h("p", {}, d.reply.text))),
+    changed && h("details", {}, h("summary", {}, "The version before"), h("div", { cls: "stack" }, h("p", { cls: "dim small" }, `To ${d.before.to.join(", ")}: ${d.before.subject}`), h("div", { cls: "letter" }, d.before.text))),
+    !busy && h("div", { cls: "stack" }, send,
+      h("div", { cls: "row" }, h("button", { cls: "btn", onclick: show(comment, words) }, "Comment"), h("button", { cls: "btn", onclick: show(edit, text) }, "Edit"),
+        h("button", { cls: "btn", onclick: doing(async () => { await post("decline"); closeDraft(); $("sheet").close(); toast("Declined. The draft is deleted."); showHome(); }) }, "Decline")),
+      comment, edit, d.passkeys.length > 0 && d.may_add && h("button", { cls: "btn text", onclick: setUp }, "Set up Face ID on this phone"),
+      d.why && h("p", { cls: d.way === "off" ? "notice bad" : "dim small" }, d.why)));
+  // It looks again while a new version is written, and when what the phone signs has become too old.
+  now.busy = () => now.asking || !comment.hidden || !edit.hidden;
+  now.look = () => { if (draftOpen !== now || !$("sheet").open) return; if (visible() && !now.busy()) return openDraft(id, "", { quiet: true }); ofDraft(now, now.look, 5000); };
+  draftOpen = now;
+  if (kept?.words) { words.value = kept.words; show(comment, words)(); }
+  else if (kept?.mail) { subject.value = kept.mail.subject; text.value = kept.mail.text; if (!d.reply) to.value = kept.mail.to; show(edit, text)(); toast("The email has changed. What you typed is still here."); }
+  ofDraft(now, now.look, busy ? 1500 : 240000);
+}
 
 // ---- the first page: questions, news and tasks ----
 async function showHome() {
@@ -121,17 +224,20 @@ async function showHome() {
   const text = JSON.stringify(found) + isoDay(new Date());
   home = found;
   if (text === homeSeen) return;
-  homeSeen = text; drawHome();
+  homeSeen = text; drawHome(); drawChat();  // the emails in the chat that wait
 }
 function drawHome() {
-  $("questions").replaceChildren(...home.questions.map(q => {
+  $("questions").replaceChildren(...home.drafts.map(d => h("div", { cls: "card ask" }, h("b", {}, d.going ? `An email to ${d.name || d.to[0]} is being sent` : `An email to ${d.name || d.to[0]} is waiting for you`), h("p", { cls: "dim" }, d.subject), h("div", { cls: "row" }, h("button", { cls: "btn primary", onclick: doing(() => openDraft(d.id)) }, d.going ? "Look" : "Check it")))), ...home.questions.map(q => {
     const reply = yes => doing(async () => { const { yes: _, ...about } = { ...q, yes }; delete about.text; const r = await api("POST", "question", { ...about, yes }); toast(r.said); await showHome(); });
     return h("div", { cls: "card ask" }, h("b", {}, q.text), h("div", { cls: "row" }, h("button", { cls: "btn primary", onclick: reply(true) }, "id" in q ? "Yes, the same" : "Yes, it’s here"), h("button", { cls: "btn", onclick: reply(false) }, "id" in q ? "No, keep both" : "Not yet")));
   }));
   const fresh = [...home.tasks, ...home.finished].filter(t => t.fresh);
+  $("todo").hidden = !(home.drafts.some(d => !d.going) || home.questions.length || home.news.length || fresh.length);
   $("news").replaceChildren(...[home.trouble && h("p", { cls: "notice bad" }, home.trouble), (home.news.length > 0 || fresh.length > 0) && h("section", { cls: "stack" },
-    h("div", { cls: "head" }, h("h2", {}, "New"), h("button", { cls: "btn text", onclick: doing(async () => { await api("POST", "told", { tasks: Object.fromEntries(fresh.map(t => [t.id, t.news])), news: home.news.map(n => n.id) }); await showHome(); }) }, "Got it")),
-    h("ul", { cls: "list" }, home.news.map(n => h("li", { cls: "plain" }, n.sender && h("p", { cls: "dim small" }, n.sender), h("p", {}, n.text))), fresh.map(taskRow)))].filter(Boolean));
+    h("div", { cls: "head" }, h("h2", {}, "New"), h("button", { cls: "btn text", onclick: doing(async () => { await api("POST", "told", { tasks: Object.fromEntries(fresh.map(t => [t.id, t.news])), news: home.news.map(n => n.id) }); await showHome(); }) }, home.news.length + fresh.length > 1 ? "Clear all" : "Clear")),
+    h("ul", { cls: "list" }, home.news.map(n => h("li", {},
+      h("button", { cls: "tick", "aria-label": `Got it: ${n.text}`, onclick: e => { e.currentTarget.classList.add("on"); api("POST", "told", { tasks: {}, news: [n.id] }).catch(x => { toast(x.message); homeSeen = ""; }).then(showHome); } }, h("i", {}, icon("check"))),
+      h("div", { cls: "open" }, n.sender && h("span", { cls: "dim small" }, n.sender), h("span", {}, n.text)))), fresh.map(taskRow)))].filter(Boolean));
   const old = $("tasks").querySelector("details")?.open;
   const groups = [["To do", t => t.state === "open"], ["Waiting for someone else", t => t.state === "waiting"], ["Later", t => t.state === "later"]].map(([name, fits]) => [name, home.tasks.filter(t => fits(t) && !t.fresh)]).filter(([, l]) => l.length);
   const finished = home.finished.filter(t => !t.fresh);
@@ -156,13 +262,13 @@ function taskRow(t) {
 }
 function openSheet(title, ...inside) {
   const box = $("sheet");
-  sheetTask = null;
+  sheetTask = null; closeDraft();
   box.replaceChildren(h("header", {}, h("h2", { id: "sheet-title" }, title), h("button", { cls: "icon-btn", "aria-label": "Close", onclick: () => box.close() }, icon("close"))), h("div", { cls: "inside" }, inside));
   if (!box.open) box.showModal();
   box.scrollTop = 0;
 }
 $("sheet").onclick = e => { if (e.target === $("sheet")) $("sheet").close(); };
-$("sheet").onclose = () => { sheetTask = null; };
+$("sheet").onclose = () => { sheetTask = null; closeDraft(); };
 function openTask(t) {
   const closed = isClosed(t), box = $("sheet");
   const press = (label, action, said, more, primary) => h("button", { cls: "btn" + (primary ? " primary" : ""), onclick: doing(async () => { if (await act(t, action, said, more)) box.close(); }) }, label);
@@ -234,7 +340,13 @@ function take(found) {
   const finished = found.messages.filter(m => m.by === "it" && m.state === "done" && was.get(m.id) !== "done");
   for (const m of finished) if (m.id > readUp || was.get(m.id) === "working") { readUp = Math.max(readUp, m.id); if (localStorage.aloud && visible()) read(m); }
   for (const m of found.messages) if (was.get(m.id) === "working" && m.state !== "working") seenUp = Math.min(seenUp, m.id - 1);  // something newer was seen while it was being made
-  if (finished.length) showHome();
+  if (finished.length) {
+    const asked = finished.find(m => m.drafts?.length && was.get(m.id) === "working");
+    showHome().then(() => {  // the email that they just asked for opens by itself, unless they are doing something else
+      const mail = asked && waitingMails(asked).at(-1);
+      if (mail && view === "chat" && visible() && !$("sheet").open && !recording && !$("words").value.trim()) openDraft(mail.id);
+    }).catch(() => {});
+  }
   nowSeen();
 }
 const atEnd = () => { const m = document.querySelector("main"); return m.scrollHeight - m.scrollTop - m.clientHeight < 90; };
@@ -245,7 +357,7 @@ function drawChat() {
   log.querySelector(".empty")?.remove();
   if (!list.length) log.append(h("div", { cls: "empty" }, h("p", {}, "Ask anything, typed or spoken, just as you would aloud."), h("div", { cls: "row" }, ["What’s new?", "What’s on my list?", "Turn off all lights"].map(t => h("button", { cls: "btn", onclick: () => say(t) }, t)))));
   for (const m of list) {
-    const like = JSON.stringify([m.text, m.state, m.tasks, playing === m.id]), old = drawn.get(m.id);
+    const like = JSON.stringify([m.text, m.state, m.tasks, waitingMails(m), playing === m.id]), old = drawn.get(m.id);
     if (old?.like === like) { log.append(...old.nodes); continue; }
     const nodes = draw(m);
     if (old) { old.nodes[0].replaceWith(...nodes); old.nodes.slice(1).forEach(n => n.remove()); }
@@ -253,9 +365,11 @@ function drawChat() {
     drawn.set(m.id, { like, nodes });
   }
   const working = messages.some(m => m.state === "working" || m.state === "waiting");
-  $("send").replaceChildren(icon(working && !$("words").value.trim() ? "stop" : "send")); $("send").setAttribute("aria-label", working && !$("words").value.trim() ? "Stop" : "Send");
+  const does = working && !$("words").value.trim() ? "Stop" : "Send";
+  if ($("send").getAttribute("aria-label") !== does) { $("send").replaceChildren(icon(does.toLowerCase())); $("send").setAttribute("aria-label", does); }  // not in the middle of a tap
   if (!stay && view === "chat") toEnd();
 }
+const waitingMails = m => (m.drafts || []).map(n => home?.drafts?.find(d => d.id === n && !d.going)).filter(Boolean);
 function draw(m) {
   const dots = () => h("span", { cls: "dots", role: "img", "aria-label": "Working on it" }, h("i"), h("i"), h("i"));
   const bubble = h("div", { cls: ["msg", m.by, m.state].join(" ") }, m.text ? withLinks(m.text) : dots()), under = [];
@@ -266,7 +380,8 @@ function draw(m) {
     if (m.state === "done") under.push(h("button", { onclick: () => playing === m.id ? hush() : read(m), "aria-label": playing === m.id ? "Stop reading" : "Read aloud" }, icon(playing === m.id ? "stop" : "play")));
     for (const n of m.tasks || []) { const t = [...home?.tasks || [], ...home?.finished || []].find(x => x.id === n); if (t) under.push(h("button", { onclick: () => openTask([...home.tasks, ...home.finished].find(x => x.id === n) || t) }, t.title)); }
   }
-  return under.length ? [bubble, h("div", { cls: "under " + (m.by === "you" ? "you" : "") }, under)] : [bubble];
+  const mails = waitingMails(m).map(d => h("div", { cls: "card ask mail-card" }, h("b", {}, `Email to ${d.name || d.to[0]}`), h("p", { cls: "dim" }, d.subject), h("button", { cls: "btn primary", onclick: doing(() => openDraft(d.id)) }, "Check and approve")));
+  return under.length ? [bubble, ...mails, h("div", { cls: "under " + (m.by === "you" ? "you" : "") }, under)] : [bubble];
 }
 async function nowSeen() {
   const last = Math.max(0, ...messages.filter(m => m.by !== "you" && !["working", "waiting"].includes(m.state)).map(m => m.id));
@@ -281,7 +396,7 @@ const mine = () => crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) 
 function say(text) {
   if (!text) return;
   if (localStorage.aloud) speaker();  // while a finger is on the screen: later the phone wouldn't let it speak
-  hush(); go("chat");
+  hush(); go("chat"); $("words").blur();
   sending.push({ yours: mine(), text, state: "waiting" });
   drawChat(); toEnd(); resend(sending.at(-1).yours);
 }
@@ -302,7 +417,10 @@ $("compose").onsubmit = async e => {
 $("words").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("compose").requestSubmit(); } };
 function fit() { if (!CSS.supports("field-sizing", "content")) { $("words").style.height = "auto"; $("words").style.height = Math.min($("words").scrollHeight + 2, innerHeight * .34) + "px"; } }
 $("words").oninput = () => { fit(); drawChat(); };
-for (const field of [$("words"), $("add-title")]) { field.onfocus = () => { document.body.classList.add("typing"); if (field === $("words")) setTimeout(toEnd, 300); }; field.onblur = () => document.body.classList.remove("typing"); }
+let barBack = null;
+for (const field of [$("words"), $("add-title")]) { field.onfocus = () => { clearTimeout(barBack); document.body.classList.add("typing"); if (field === $("words")) setTimeout(toEnd, 300); }; field.onblur = () => { barBack = setTimeout(() => document.body.classList.remove("typing"), 300); }; }
+// A tap on a button next to the field counts at once: the keyboard would close first, and the button would move away from the finger.
+for (const b of document.querySelectorAll(".foot form button")) b.addEventListener("mousedown", e => e.preventDefault());
 
 // ---- speaking to it ----
 let recording = null;
@@ -386,17 +504,18 @@ async function start() {
   if (!me.linked) return showStart("Link this phone", "On the PC, open the assistant’s page, then Settings, then Phone app. Press “Link a phone” and scan the code with this phone’s camera.",
     h("p", { cls: "dim small" }, `This phone is signed in to Tailscale as ${me.login}.`), h("div", { cls: "row" }, h("button", { cls: "btn primary", onclick: () => location.reload() }, "Try again")));
   const hash = location.hash;
-  go("home"); listen();
+  go("chat"); listen(); showHome();
   await checkAlerts().catch(() => {});
   showSetup();
   if (hash) follow(hash);
+  else if ($("setup").children.length) go("home");  // alerts or the Home Screen still need something from them
 }
 document.addEventListener("visibilitychange", () => {
   if (visible()) { if (me?.linked) { listen(); showHome(); nowSeen(); } else if (!me) start(); }
   else { polling?.abort(); polling = null; if (recording) finishRecording(false); }
 });
 $("sheet").addEventListener("close", nowSeen);
-setInterval(() => { if (visible() && me?.linked && view === "home") showHome(); }, 30000);
+setInterval(() => { if (visible() && me?.linked) showHome(); }, 30000);
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
   navigator.serviceWorker.addEventListener("message", e => typeof e.data?.go === "string" && follow(e.data.go));

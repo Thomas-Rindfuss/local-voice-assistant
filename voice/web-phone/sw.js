@@ -7,8 +7,8 @@ h1{font-size:22px}a{display:inline-block;padding:12px 28px;border-radius:12px;ba
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 
-self.addEventListener("fetch", e => {
-  if (e.request.mode === "navigate") e.respondWith((async () => {
+self.addEventListener("fetch", e => {  // not /allowed: Google sends them there, and it leads on to the app, which only the browser itself can follow
+  if (e.request.mode === "navigate" && new URL(e.request.url).pathname !== "/allowed") e.respondWith((async () => {
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 8000);
     const offline = () => new Response(OFFLINE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     try { const got = await fetch(e.request.url, { signal: stop.signal, credentials: "same-origin" }); return got.ok ? got : offline(); }  // not ok: the PC is there, and the assistant isn't yet

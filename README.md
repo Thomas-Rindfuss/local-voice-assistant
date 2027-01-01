@@ -434,7 +434,7 @@ An email can only add to your list. It can't switch a device, send anything or d
 It reads your email but never changes it, not even to "read".
 
 **On the Tasks page** you can see when it looked and what it did, what it set aside, and what it leaves out. Each task shows its history: a heading for each step, and a click opens the explanation and which email it is from.
-"Messages to you" lists what was worth a message. It is sent if you have linked the [phone app](#phone-app) or [Telegram](#telegram).
+"Messages to you" lists what was worth a message: a new task from an email, progress such as "shipped" or "delivered", what is due today or tomorrow, and an appointment that was moved or cancelled. It is sent if you have linked the [phone app](#phone-app) or [Telegram](#telegram).
 "Delete everything" removes the tasks and all that it remembers from your email, and switches it off.
 
 **Good to know**
@@ -464,7 +464,7 @@ Tailscale has to be on when you open the app. Alerts also arrive without it.
 | **Chat** | Anything that you can ask an Echo, typed or with the microphone. It can read the answers aloud |
 | **Options**, top right | Alerts on this phone, and reading answers aloud |
 
-You get an alert for a timer or reminder that you set there, for a [routine](#routines) that speaks to "Phone", when an answer is ready and you aren't looking, and for what is due or new in your tasks. These messages and questions need a connected Google account for now, because they come from the looks at email and calendar.
+You get an alert for a timer or reminder that you set there, for a [routine](#routines) that speaks to "Phone", when an answer is ready and you aren't looking, and for your tasks: a new one from an email, progress such as "shipped" or "delivered", and what is due today or tomorrow. What one look finds comes as one alert. These messages and questions need a connected Google account for now, because they come from the looks at email and calendar.
 Questions come at most once an hour. What it starts itself comes only between the hours in the settings. A timer that can't be sent for a minute sounds at home instead, and a reminder is always said at home too.
 
 What keeps it safe:
@@ -481,6 +481,62 @@ What keeps it safe:
 Each person links their own Tailscale sign-in, and gets their own list and conversation. People who share one sign-in share what the app shows.
 
 The code is in `voice/phone.py`, `voice/push.py` and `voice/web-phone/`. What it has in common with Telegram is in `voice/away.py`.
+
+### Writing emails
+
+*Experimental. It sends only after you [set up sending](#set-up-sending). Until then it is a trial: nothing is sent.* It needs the phone app and Google.
+
+Say "email Nina that I'm running twenty minutes late", or "answer Nina's email about dinner and say yes". The assistant writes a draft, and your phone gets an alert. If you asked in the app's chat, the email opens there by itself. The app shows the email as it is saved: your
+address, the full address it goes to, the subject and all of the text.
+
+> **The AI model can't send an email.** It can only write a draft. Fixed code decides about sending, and no AI takes part in that:
+>
+> 1. You approve the email on your phone. Your phone signs exactly that email: from, to, subject and every word. It does that only after it has checked that it is you, with Face ID, a fingerprint or the phone's passcode.
+> 2. A separate program checks the signature. Only this program has Google's permission to send. The model and the rest of the assistant don't have it.
+> 3. Without a valid signature, or if a single letter is different, nothing is sent. Each approved version is sent once at most. The program's record of that is deleted if you remove the program or start the setup over.
+>
+> So nothing that the model says or gets wrong, and nothing in an email or on a website, can send a message.
+
+| Button | What it does |
+|---|---|
+| **Send it** | Asks for Face ID, your fingerprint or the phone's passcode, and approves exactly that version. It goes out right away and can't be taken back. "Sent to" then stands in the chat |
+| **Comment** | "Make it shorter", "say Thursday instead": the model writes a new version, which you approve or not. You can say it aloud as well |
+| **Edit** | Change the address, the subject or the text yourself. The address of an answer stays as it is |
+| **Decline** | Deletes the draft |
+
+The model writes the text and nothing more. Code does the rest:
+
+- It finds the address in your own email. People you have written to come first, and if several fit, the assistant asks.
+- Your approval is a signature with your passkey, which the assistant never has. It is on your phone, and your phone may share it with your other devices, for example through iCloud. It counts once, for that version only. "Yes, send it" said aloud never counts, and there is no button for it on the web page, an Echo or Telegram.
+- It points out an address that you haven't written to before, an answer that goes somewhere else than the email came from, and a number or a link that you didn't mention.
+- Text in an email or on a website can't start a draft. So if you ask for one right after it read something in the same request, it tells you to ask again.
+- A draft is encrypted on the PC, and is deleted after a day without an answer. At most ten can wait.
+
+The first phone sets up Face ID the first time. For another phone, or to set it up again, press **Link a phone** on the Settings page and scan the code with it.
+
+#### Set up sending
+
+[`Set up.cmd`](#set-up-the-phone-app-google-and-sending) does this together with everything else. To do only this part, use the steps below.
+
+The program that sends is `sender/sender.py`. It runs under a Windows account of its own, in a place where the assistant can't change it or read its data.
+It checks your Face ID approval itself, and sends exactly the email that you approved.
+
+1. In the phone app, press the button at the top right, then **Set up Face ID for emails**. The sending program has to know your phone.
+2. Run `Set up sending.cmd` on the PC. The first time, it shows how to create a client of the type "Web application" at Google, and the exact address to paste there.
+3. Run it again. It shows how many phones may approve emails. Windows asks for permission once.
+4. Ask for an email to yourself ("email me that I need milk") and tap **Send it**. The phone takes you to Google's own page, where you allow sending, and then back to your email. Nothing is sent before you tap **Send it** again.
+
+Run `Set up sending.cmd` again for a new phone or after an update. `"Set up sending.cmd" remove` takes the program and its permission away.
+
+What it does and doesn't do:
+
+- It can send and see the address of your account. It can't read or delete email.
+- It sends to any address, but only an email that you approved on your phone. There is no list of allowed people.
+- It sends plain text to one address at a time, at most 20 emails a day, and each approved version once.
+- If the connection breaks while it sends, it can be unclear whether the email went out. Then it says so and doesn't send it again.
+- It keeps when something was approved and what became of it, without the text or the address.
+
+The code is in `voice/mailing.py`, `voice/sending.py`, `voice/passkey.py` and `sender/`. The check of the signature is `do_approve` in `sender/sender.py`.
 
 ### Telegram
 
@@ -499,7 +555,7 @@ for ten minutes. Each person links their own account, and gets their own convers
 | `/new` | "What's new?", with buttons for the tasks in it |
 | `/stop` | Stops your answer, and drops what you sent after it |
 
-It also starts a message itself: when a task is due today or tomorrow or comes back from Later, when an appointment today or tomorrow was moved or cancelled, and to ask "Has it arrived?" or
+It also starts a message itself: for a new task from an email or progress with one, when a task is due today or tomorrow or comes back from Later, when an appointment today or tomorrow was moved or cancelled, and to ask "Has it arrived?" or
 "Are these the same thing?". Each comes once, and only between the hours in the settings. "Say what it is about" can be switched off: then it only says that something needs you. These messages and questions need a connected Google account for now, because they come from the looks at email and calendar.
 A timed [routine](#routines) can speak to Telegram too, such as a morning briefing. A timer that you set there is sent there, and a reminder is also said at home. If Telegram can't be reached for a minute, the timer sounds at home instead.
 
@@ -898,6 +954,157 @@ Inside `voices`, all optional:
 To see the scores, look at the voice server's window: it shows one for each request to an Echo, once there is a profile.
 What you save on the Settings page works at once. After changing the file by hand, restart the voice server. If a value makes no sense, it says so there and uses the usual one.
 
+### Set up the phone app, Google and sending
+
+This guide takes you from nothing to the first email that you approve on your phone. `Set up.cmd` goes through the same steps with you, opens the right pages and checks each step. Plan about 20 minutes.
+
+You can stop at any time by typing `s`. When you start it again, it shows what is done and goes on from there.
+
+**You need**
+
+- the assistant, set up as described in [Setting it up](#setting-it-up)
+- a phone with Face ID, a fingerprint reader or a passcode
+- a Google account. What you do at Google is free. If Google offers a free trial or asks for a card, you can skip that
+
+**Where you do what**
+
+| Step | Where |
+|---|---|
+| 1. Start the assistant | PC |
+| 2. Share the phone app with Tailscale | PC and phone |
+| 3. Link your phone | PC and phone |
+| 4. Create an OAuth 2.0 Client ID at Google | PC, in the browser |
+| 5. Allow reading email and calendar | PC, in the browser |
+| 6. Set up Face ID | Phone |
+| 7. Install the sending program | PC |
+| 8. Allow sending, and send the first email | Phone |
+
+After each step, go back to the setup window on the PC and press Enter.
+
+#### Step 1: Start the assistant
+
+1. Double-click `Start Muse Glimmer.cmd` and wait until it says that it is listening. If the model is running already, don't start it again: two copies can fill the graphics card.
+2. Double-click `voice\Start Voice.cmd`. Leave both windows open.
+3. Double-click `Set up.cmd`. It shows a list of the eight steps. Press Enter to begin.
+
+#### Step 2: Share the phone app with Tailscale
+
+Tailscale connects your phone with the PC, also away from home. A personal account is free.
+
+1. Install it on the PC from [tailscale.com/download](https://tailscale.com/download) and sign in. The PC's name in Tailscale becomes public, so choose one that says nothing about you.
+2. Install it on your phone from the app store, and sign in to the same account.
+3. In the setup window, press Enter, and answer `y` to **Share it?**
+4. The first time, Tailscale shows a web address in the window. Open it and allow HTTPS. Leave Funnel off, because that would open the app to everyone.
+
+#### Step 3: Link your phone
+
+1. The Settings page opens on the PC. Under **Phone app**, press **Link a phone**.
+2. Scan the code with your phone's camera. It works once, for ten minutes.
+3. On an iPhone, tap **Share** in Safari, then **Add to Home Screen**. Open the app from the Home Screen from now on.
+4. Press **Allow alerts** in the app.
+
+#### Step 4: Create an OAuth 2.0 Client ID at Google
+
+This lets the assistant ask Google for access to your account. You do it once, on Google's website for developers, [console.cloud.google.com](https://console.cloud.google.com). One client ID is enough for reading and for sending, and for everybody in your home.
+
+The setup asks whether you have a project for the assistant already. Answer `n` the first time. Then it opens these pages one after the other. Use the same Google account on all of them, and check that your project's name is shown at the top.
+
+1. **[Create a project](https://console.cloud.google.com/projectcreate).** Give it any name, such as Home, and press **Create**.
+2. **[Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com).** Press **Enable**.
+3. **[Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com).** Press **Enable**.
+4. **[Consent screen](https://console.cloud.google.com/auth/overview).** Press **Get started**. Google calls your project an app here.
+   - App name: anything
+   - Audience: **External**
+   - Email: yours
+   - If there is no **Get started** button, this is done already.
+5. **[Audience](https://console.cloud.google.com/auth/audience).** If the status is Testing, press **Publish app**. Otherwise Google signs you out every 7 days. You don't need to have it verified for your own use.
+6. **[Clients](https://console.cloud.google.com/auth/clients).** Press **Create client**, and fill it in like this:
+
+   | Field | What to enter |
+   |---|---|
+   | Application type | **Web application** |
+   | Name | Anything |
+   | Use this client for an AI-powered agent | Leave it unticked |
+   | Authorized JavaScript origins | **Leave it empty** |
+   | Authorized redirect URIs | Both addresses that the setup window shows. Press **Add URI** for each one |
+
+   The two addresses look like this. Copy yours from the setup window, because the second one has your PC's own name in it:
+
+   ```
+   http://localhost:8099/google
+   https://your-pc.your-network.ts.net/allowed
+   ```
+
+   The first one is for reading, the second one for sending.
+7. Press **Create**. Then press **Download JSON** before you press OK, because Google doesn't show the secret again. Leave the file in your Downloads folder, and don't send it to anybody.
+8. Press Enter in the setup window. It finds the file and moves it to `agent\google`.
+
+#### Step 5: Allow reading email and calendar
+
+1. If you use [voice profiles](#voice-profiles), the setup asks whose account it is. Choose the person.
+2. It tells you who could see your email and calendar. Answer `y` to go on.
+3. Google's sign-in opens. Choose your account.
+4. **"Google hasn't verified this app"** is normal, because it is your own. Choose **Advanced**, then **Go to** your app.
+5. Tick both boxes, for email and for calendar, and continue.
+6. Go back to the setup window. It should say `Gmail: works` and `Calendar: works`.
+
+Google asks only for reading here, and that is right. The permission to send comes in step 8, and only the sending program gets it. The assistant itself can't send.
+
+#### Step 6: Set up Face ID
+
+1. In the phone app, press the button at the top right.
+2. Press **Set up Face ID for emails**, and confirm it. Your phone calls this a passkey.
+
+#### Step 7: Install the sending program
+
+1. The setup shows how many phones can approve emails from your address. If that is more than you have set up yourself, answer `n`. Otherwise answer `y`.
+2. Windows asks for permission once. Say yes. The program gets a place where the assistant can't change it.
+
+#### Step 8: Allow sending, and send the first email
+
+1. In the phone app's chat, type `email me that the setup works`.
+2. Read the email and tap **Send it**.
+3. The app says **Allow sending first**. Tap **Go to Google** and allow it there. If Google says that the app isn't verified, choose **Advanced** and go on, as before. This happens only once.
+4. Back in the app, tap **Send it** again and approve it with Face ID.
+5. Press Enter in the setup window. It should say that everything is set up.
+
+From now on, each email needs only your approval on the phone. [Writing emails](#writing-emails) explains how that is checked.
+
+#### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "Invalid Origin: URIs must not contain a path or end with "/"" | An address is in the wrong box. Leave **Authorized JavaScript origins** empty, and put both addresses under **Authorized redirect URIs**, further down the same page |
+| `redirect_uri_mismatch` | One of the addresses isn't exactly as the setup shows it. Correct it at Google. A change can take a few minutes to work |
+| The setup doesn't find the file | It has to be in your Downloads folder, with both addresses in it. If your browser saves files somewhere else, move it to Downloads, or to `agent\google` in the assistant's folder. If you changed the addresses after downloading it, add a new secret to the client and download the file again |
+| Gmail or Calendar doesn't say "works" | Check that both APIs are enabled in this project, and that you ticked both boxes. An API that was just enabled can need a few minutes. Then run `Connect Google.cmd` |
+| Google signs you out after 7 days | The app's status is still Testing. Press **Publish app** on the Audience page, then sign in again |
+| There is no **Allow alerts** button | Open the app from the Home Screen, not in Safari. If it still isn't there, close the app completely and open it again |
+| There is no **Set up Face ID for emails** button | Close the app completely and open it again |
+| Nothing happens after a step on the phone or at Google | Go back to the setup window on the PC and press Enter |
+
+#### Add another person or phone
+
+- **Another person's email:** they need a [voice profile](#voice-profiles) first. Then run `Connect Google.cmd`. The same client ID works for them.
+- **A lost phone:** press **Unlink** on the Settings page, and remove the phone in Tailscale. Then link your new phone, set up Face ID on it and run `Set up.cmd` again, so that the sending program forgets the old one. Without a new phone, run `Set up sending.cmd` if somebody else still uses sending, or else `"Set up sending.cmd" remove`.
+- **Another phone:** link it on the Settings page, set up Face ID on it, and run `Set up.cmd` again, so that the sending program knows it.
+
+#### Start over, and go back
+
+Close the assistant first. Then open a Command Prompt in the assistant's folder and type one of these, with the quotation marks:
+
+| Command | What it does |
+|---|---|
+| `"Set up.cmd" start over` | Puts the Google sign-ins, the linked phones and the sending program aside, so that you can set them up again. Tasks, chats and settings stay |
+| `"Set up.cmd" go back` | Brings the old setup back, and deletes what you set up since |
+| `"Set up.cmd" keep new` | Deletes the old setup for good. The assistant can keep running for this one |
+
+In PowerShell, put `& ` and a `.\` in front: `& ".\Set up.cmd" start over`.
+
+If one of these is interrupted, run it again: it goes on where it stopped, and doesn't lose the old sign-ins.
+
+Don't delete the old client ID at Google before you have used `keep new`, because `go back` needs it.
+
 ### Connecting things
 
 - **Hue:** `voice\.venv\Scripts\python.exe agent\hue.py pair <address of the bridge>`, then press the button on the bridge.
@@ -906,8 +1113,8 @@ What you save on the Settings page works at once. After changing the file by han
 - **Tuya fans:** add them to the Smart Life app, then run `Connect Fans.cmd`. It needs a client ID and schema that Tuya
   accepts for this kind of QR sign-in. None is included.
 - **Web search and research:** put a [Tavily](https://tavily.com) key in `tavily-key.txt`.
-- **Gmail and Calendar:** run `Connect Google.cmd`. The first time, it shows the steps for making a free Google "app" of your
-  own, which takes about 10 minutes. The places where it's easy to go wrong:
+- **Gmail and Calendar:** [the guide above](#set-up-the-phone-app-google-and-sending) sets them up together with sending. For reading only, without the phone app, run `Connect Google.cmd`. The first time, it shows the steps for creating a free OAuth 2.0 Client ID
+  at [console.cloud.google.com](https://console.cloud.google.com/auth/clients), which takes about 10 minutes. The places where it's easy to go wrong:
   - **No "Get started" button?** The app's details may be filled in already. Go straight to Clients.
   - **Publish the app** on the Audience page. While its status is Testing, Google signs you out every 7 days. You don't need
     to have it verified for your own use.
@@ -1007,6 +1214,8 @@ tests/test_routines.py       routines; add "model" to test making them by talkin
 tests/test_listen.py         speech recognition and end of turn
 tests/test_echo.py talking   also: waiting, trouble, followup, alerts, two, nearest, learn, people, private, routines
 tests/test_phone.py          the phone app, with a made-up phone and Tailscale; add "--show" to look at it
+tests/test_set_up.py         the guided setup, with a made-up Google, Tailscale and phone
+tests/test_sending.py        the sending program with a made-up Google, and the way there from the phone app
 tests/test_telegram.py       Telegram, with a made-up one
 tests/test_admin.py          the web page: routines, activity, settings, voices, and who may use it
 tests/test_research.py       reading web pages, following links and the background; add "model" to try the model on made-up websites

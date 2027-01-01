@@ -20,6 +20,7 @@ from history import _words
 from windows_crypt import protect, unprotect
 
 MOST_SAID = 5  # things in one answer by voice
+EMAIL = "email"  # the reason of a message about a new task, or about progress
 KEEP_DAYS, KEEP_LOOKS, KEEP_MESSAGES = 7, 60, 100  # news, the log of looks, and what it would have sent
 AGAIN_S = 600  # for "tell me the rest"
 EMPTY = {
@@ -200,7 +201,7 @@ def _task_line(t: dict, today: date) -> str:
     if due and (due - today).days < 2:
         return f"{'Expected' if awaited else 'Due'} {timers.day_name(due, today)}: {title}.{more}"
     first = t["told"] is None and any(e["what"] == "Added" and e["by"] == "email" for e in t["history"])
-    if due and not re.search(rf"\b{due.day}\b|\b{due:%A}\b", now):
+    if due and not re.search(rf"\b{due:%b}[a-z]*\.? {due.day}\b|\b{due.day}(st|nd|rd|th)?( of)? {due:%b}|\bthe {due.day}(st|nd|rd|th)\b|\b{due:%A}\b", now):  # a day, not the 10 in $72.10
         title += f", {tasks.due_words(t, today)}"
     if any(e["what"] == "Back on its day" and e["at"][:10] == str(today) for e in t["history"]):
         return f"Back on your list: {title}.{more}"
@@ -486,6 +487,12 @@ def tidy(state: dict, today: date) -> None:
         state[k] = [x for x in state[k] if x["date"] >= month][-50:]
 
 
+def from_email(t: dict) -> dict | None:
+    """The step in its history, if the news about a task is from an email. Not if they have closed it themselves since."""
+    step = next((e for e in reversed(t["history"]) if e.get("email")), None)
+    return step if step and tasks.is_news(t) and (t["state"] in tasks.ACTIVE or t["state"] == "done" and t["history"][-1]["by"] == "email") else None
+
+
 def would_message(who: str, state: dict, now: datetime | None = None) -> list[dict]:
     """What is worth a message. The phone app or Telegram sends it, and the page shows it. Each is there once."""
     now = now or datetime.now()
@@ -493,11 +500,17 @@ def would_message(who: str, state: dict, now: datetime | None = None) -> list[di
     if not first <= f"{now:%H:%M}" <= last:
         return []  # a later look finds it again, if it still counts
     today, tomorrow, there, new = str(now.date()), str(now.date() + timedelta(days=1)), {(m["task"], m["reason"], m["news"]) for m in state["messages"]}, []
+    lately = (now - timedelta(days=1)).isoformat(timespec="seconds")
     for t in tasks.load(who, now.date()):
-        if t["state"] not in tasks.ACTIVE:
+        step = from_email(t)
+        if step and (step["at"] < lately or any(ignores(state, f["sender"], f["address"], f["subject"]) for f in [f for f in t["from"] if f["type"] == "email"][-1:])):
+            step = None
+        if t["state"] not in tasks.ACTIVE and not step:
             continue
         back = any(e["what"] == "Back on its day" and e["at"][:10] == today for e in t["history"])
-        reason = "back" if back else f"due {t['due']}" if t["due"] in (today, tomorrow) else ""
+        reason = "back" if back else f"due {t['due']}" if t["due"] in (today, tomorrow) and t["state"] in tasks.ACTIVE else ""
+        if step and not reason and not any(k[0] == t["id"] and k[2] >= t["news"] for k in there):  # new, or there is progress
+            reason = EMAIL
         if reason and not any(k[:2] == (t["id"], reason) and k[2] >= t["news"] for k in there):
             new.append({"at": now.isoformat(timespec="seconds"), "task": t["id"], "rev": t["rev"], "news": t["news"], "reason": reason, "text": _task_line(t, now.date()), "buttons": ["done", "later", "drop"]})
     for n in state["news"]:

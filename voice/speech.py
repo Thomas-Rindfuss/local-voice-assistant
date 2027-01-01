@@ -254,9 +254,23 @@ def _say_numbers(text):
     return LONG_NUMBER.sub(spelled, text)
 
 
+_EMAIL = re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+")
+_SAID_EMAIL = re.compile(r"\b([a-z0-9_+-]+(?:(?: dot |\.)[a-z0-9_+-]+)*) at ((?:[a-z0-9-]+(?: dot |\.))+(?:com|net|org|edu|gov|io|co|me|info|biz|app|dev|ai|us|uk|ca|de|fr|es|it|nl|eu|se|ch|at|au|example))\b", re.I)
+
+
+def _say_email(match):
+    return re.sub(r"[@.+_%-]", lambda sign: {"@": " at ", ".": " dot ", "+": " plus ", "_": " underscore ", "%": " percent ", "-": " dash "}[sign[0]], match[0])
+
+
+def written(text):
+    """An address that the model wrote as it is said, "nina at example dot com", as it is written. For answers that are read."""
+    return _SAID_EMAIL.sub(lambda m: re.sub(r" dot ", ".", f"{m[1]}@{m[2]}", flags=re.I) if re.search(r" dot ", m[0], re.I) else m[0], text)
+
+
 def speakable(text):
     """Turn written text into something that reads aloud well."""
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links: keep the label
+    text = _EMAIL.sub(_say_email, text)
     text = re.sub(r"[*_`#>|]+", "", text)
     text = re.sub(r"\s*°\s*F\b", " degrees", text)
     text = text.replace("°", " degrees").replace("%", " percent")

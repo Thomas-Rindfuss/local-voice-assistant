@@ -39,6 +39,7 @@ import helper
 import home_settings
 import judging
 import looks
+import mailing
 import speech
 import places
 import task_tools
@@ -75,6 +76,7 @@ log = logging.getLogger("voice")
 
 VOICE_PROMPT = """
 Your replies are spoken aloud, so use plain spoken words with no symbols, lists or formatting.
+Only email and web addresses are written as usual, like nina@example.com: they are read out correctly.
 You cannot check the weather, the news, the current time or anything else live unless a tool
 gives it to you. Answer well-known facts yourself, and use
 find_places for opening hours and nearby places, track_package for what the shipping emails say about a package, web_search for news, scores and simple facts that change,
@@ -104,6 +106,7 @@ class Engines:
 
     helper = None  # the chat on the page, which stops when the model is needed here
     by_voice = None  # the setup assistant on the Echos
+    mailing = None  # writes emails that wait for an approval on the phone
     looking = None  # looks things up on the web, and goes on in the background if that takes long
     looks, heard = None, {}  # looks at email and the calendar at set times, and where something is being said -> what counts as told once it was heard to the end
     activity, entry, heard_as = None, None, {}  # the log, the request that is being answered, and Echo -> how alike the last voice was to each profile
@@ -119,6 +122,7 @@ class Engines:
         self.session = session
         self.by_voice = ByVoice(self)
         self.looking = Looking(self, asker(home_agent.model_at(), home_agent.MODEL))
+        self.mailing = mailing.Mailing(asker(home_agent.model_at(), home_agent.MODEL, prompt=mailing.PROMPT))
         self.looks = looks.Looks(self, lambda text, form: asker(home_agent.model_at(), home_agent.MODEL, home_settings.ASSISTANT["thinking"], judging.PROMPT)(text, form),
                                  looks.checker(home_agent.model_at(), home_agent.MODEL))
         task_tools.look, task_tools.answered = self.looks.ask, self.looks.answered
@@ -147,6 +151,9 @@ class Engines:
         if self.routines and not routine:
             about += ROUTINES_TOO
             tools = (*tools, *self.routines.tools(person, lambda: self.who.known if self.who else ()))
+        if self.mailing and not routine:
+            about += mailing.TOO
+            tools = (*tools, *self.mailing.tools())
         return build_agent(
             session,
             extra_prompt=VOICE_PROMPT + about,

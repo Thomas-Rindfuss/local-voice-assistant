@@ -3,7 +3,6 @@
 The text is encrypted here for that one phone. The push service passes it on and can't read it.
 """
 
-import base64
 import os
 import time
 from urllib.parse import urlsplit
@@ -15,11 +14,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from passkey import b64, raw
+
 CURVE = ec.SECP256R1()
 ROOM = 3900  # a push service needs to take no more than 4096 bytes, and encrypting adds 103
 CONTACT = "mailto:admin@example.com"  # the standard asks for a contact; nobody's real address is given
-
-
 SERVICES = (".push.apple.com", "fcm.googleapis.com", ".push.services.mozilla.com")  # iPhones and Safari, Chrome and Android, Firefox
 
 
@@ -33,14 +32,6 @@ class Trouble(Exception):
     def __init__(self, why="no connection", gone=False, maybe=False, again=True):
         super().__init__(why)
         self.gone, self.maybe, self.again = gone, maybe, again
-
-
-def b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-
-def raw(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
 def point(key) -> bytes:
