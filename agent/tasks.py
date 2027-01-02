@@ -321,7 +321,8 @@ def change(who: str, number: int, action: str, by="voice", rev: int | None = Non
             raise Changed(task)
         if action == "delete":
             _save(who, [t for t in items if t is not task])
-            _correct(who, "deleted", task, by)
+            if task["state"] not in CLOSED:  # clearing away what is finished says nothing about the assistant
+                _correct(who, "deleted", task, by)
             return task
         if action in ("find", "choose", "unfind", "write", "remove"):
             if (_artifacts if action in ("write", "remove") else _finds)(task, action, by, given):

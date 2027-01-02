@@ -3,6 +3,10 @@
 What you would notice when using or setting up the assistant, newest first. The full list is in the
 [commits](https://github.com/Thomas-Rindfuss/local-personal-agent/commits/main).
 
+## 2 January 2027
+
+- **Delete tasks in the phone app:** swipe a task a little to the left for a **Delete** button, or all the way to delete it at once. **Undo** is there for five seconds.
+
 ## 1 January 2027
 
 - **Fixed:** if the phone app was open while you linked the phone, **Allow alerts** didn't appear until you closed the app and opened it again. If alerts were on before you set the PC up again, they now come back by themselves where the phone allows it.

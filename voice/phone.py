@@ -755,7 +755,7 @@ async def change(number: int, request: Request):
     """Only what the buttons can do, and only for the version that was on the screen."""
     key, given = _key(request), await body_of(request)
     action, more = given.get("action"), {}
-    if action not in ("done", "dropped", "later", "back", "open", "waiting") or type(given.get("rev")) is not int:
+    if action not in ("done", "dropped", "later", "back", "open", "waiting", "delete") or type(given.get("rev")) is not int:
         return _bad()
     if action == "later":
         more = {"until": given.get("until")}

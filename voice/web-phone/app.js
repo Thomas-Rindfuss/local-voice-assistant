@@ -20,13 +20,17 @@ function icon(name) {
   return svg;
 }
 let toastEnd;
-function toast(text) { $("toast").textContent = text; $("toast").classList.add("on"); clearTimeout(toastEnd); toastEnd = setTimeout(() => $("toast").classList.remove("on"), 3200); }
+const UNDO_MS = 5000;
+function toast(text, undo) {
+  $("toast").replaceChildren(text, ...(undo ? [h("button", { onclick: () => { $("toast").classList.remove("on"); undo(); } }, "Undo")] : []));
+  $("toast").classList.add("on"); clearTimeout(toastEnd); toastEnd = setTimeout(() => $("toast").classList.remove("on"), undo ? UNDO_MS : 3200);
+}
 
 class Away extends Error {}  // the PC wasn't reached
-async function api(method, path, body, raw = false) {
+async function api(method, path, body, raw = false, last = false) {  // last: it arrives even if the app is closed now
   let got;
   try {
-    got = await fetch("/api/" + path, { method, headers: body === undefined ? {} : { "Content-Type": raw ? "application/octet-stream" : "application/json" }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal: AbortSignal.timeout(raw ? 60000 : 40000) });
+    got = await fetch("/api/" + path, { method, keepalive: last, headers: body === undefined ? {} : { "Content-Type": raw ? "application/octet-stream" : "application/json" }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal: AbortSignal.timeout(raw ? 60000 : 40000) });
   } catch { $("offline").hidden = false; throw new Away("Your PC can’t be reached. Is Tailscale on?"); }
   if ([502, 504].includes(got.status)) { $("offline").hidden = false; throw new Away("The assistant isn’t running on your PC."); }
   $("offline").hidden = true;
@@ -226,12 +230,15 @@ async function showHome() {
     if (!home && !(e instanceof Away)) $("tasks").replaceChildren(h("p", { cls: "notice bad" }, e.message));
     return;
   }
+  if (swiping) return;  // the row under the finger stays; it looks again afterwards
   const text = JSON.stringify(found) + isoDay(new Date());
   home = found;
   if (text === homeSeen) return;
   homeSeen = text; drawHome(); drawChat();  // the emails in the chat that wait
 }
 function drawHome() {
+  const still = list => list.filter(t => t.id !== removing?.t.id);
+  home = { ...home, tasks: still(home.tasks), finished: still(home.finished) };
   $("questions").replaceChildren(...home.drafts.map(d => h("div", { cls: "card ask" }, h("b", {}, d.going ? `An email to ${d.name || d.to[0]} is being sent` : `An email to ${d.name || d.to[0]} is waiting for you`), h("p", { cls: "dim" }, d.subject), h("div", { cls: "row" }, h("button", { cls: "btn primary", onclick: doing(() => openDraft(d.id)) }, d.going ? "Look" : "Check it")))), ...home.questions.map(q => {
     const reply = yes => doing(async () => { const { yes: _, ...about } = { ...q, yes }; delete about.text; const r = await api("POST", "question", { ...about, yes }); toast(r.said); await showHome(); });
     return h("div", { cls: "card ask" }, h("b", {}, q.text), h("div", { cls: "row" }, h("button", { cls: "btn primary", onclick: reply(true) }, "id" in q ? "Yes, the same" : "Yes, it’s here"), h("button", { cls: "btn", onclick: reply(false) }, "id" in q ? "No, keep both" : "Not yet")));
@@ -274,12 +281,69 @@ async function act(t, action, said, more = {}) {
   catch (e) { toast(e.message); return false; }
   finally { await showHome(); }
 }
+// Deleting waits a moment, so that it can be undone. The PC hears of it after that, or at once if the app goes out of sight.
+let removing = null, swiping = false;
+function remove(t) {
+  removeNow();
+  removing = { t, timer: setTimeout(removeNow, UNDO_MS) };
+  homeSeen = ""; drawHome();
+  toast("Deleted", () => { if (removing?.t !== t) return; clearTimeout(removing.timer); removing = null; homeSeen = ""; showHome(); });
+}
+async function removeNow() {
+  if (!removing) return;
+  const { t, timer } = removing;
+  clearTimeout(timer);
+  try { await api("PUT", "tasks/" + t.id, { action: "delete", rev: t.rev }, false, true); } catch (e) { toast(e.message); }
+  if (removing?.t === t) removing = null;
+  homeSeen = ""; await showHome();
+}
+// A short swipe to the left shows Delete, a long one deletes.
+const SHOWN = 92;
+function swipes(row, face, t) {
+  let from = null, at = 0, open = 0, moved = false;
+  const put = x => { at = x; face.style.transform = x ? `translateX(${x}px)` : ""; row.classList.toggle("far", -x > far()); row.classList.toggle("shown", x < 0); };
+  const far = () => Math.max(SHOWN + 50, row.clientWidth * .55);
+  const end = (gone = false) => { from = null; swiping = false; face.classList.remove("held"); if (gone) return; open = at < -SHOWN / 2 ? -SHOWN : 0; put(open); };
+  row.shut = () => { open = 0; put(0); };
+  face.onpointerdown = e => { if (!e.isPrimary || e.button) return; moved = false; from = { x: e.clientX, y: e.clientY }; document.querySelectorAll(".swipe.shown").forEach(other => other !== row && other.shut()); };
+  face.onpointermove = e => {
+    if (!from || !e.isPrimary) return;
+    const x = e.clientX - from.x, y = e.clientY - from.y;
+    if (!swiping) {
+      if (Math.abs(x) < 10 && Math.abs(y) < 10) return;
+      if (Math.abs(y) >= Math.abs(x) || x > 0 && !open) { from = null; return; }  // they scroll
+      swiping = moved = true; face.setPointerCapture(e.pointerId); face.classList.add("held");
+    }
+    put(Math.min(0, open + x));
+  };
+  face.onpointerup = () => { if (!swiping || !from) { from = null; return; } const all = -at > far(); end(all); if (all) { put(-row.clientWidth); setTimeout(() => remove(t), 160); } else showHome(); };
+  face.onpointercancel = () => { if (swiping && from) { at = open; end(); showHome(); } from = null; };
+  face.addEventListener("click", e => { if (!moved && !open) return; e.stopPropagation(); e.preventDefault(); if (!moved) row.shut(); moved = false; }, true);  // the end of a swipe isn't a tap
+}
+// An iPhone can leave out the click of the first tap on something that just appeared. So the finger itself counts, and the click
+// that may still follow is dropped: it would land on the row that has moved up.
+function tapped(button, work) {
+  let from = null;
+  button.onpointerdown = e => { from = e.isPrimary && !e.button ? { x: e.clientX, y: e.clientY } : null; };
+  button.onpointercancel = () => { from = null; };
+  button.onpointerup = e => {
+    if (!from || Math.hypot(e.clientX - from.x, e.clientY - from.y) > 15) { from = null; return; }
+    from = null;
+    const drop = c => { c.stopPropagation(); c.preventDefault(); };
+    document.addEventListener("click", drop, true); setTimeout(() => document.removeEventListener("click", drop, true), 400);
+    work();
+  };
+  button.onclick = work;  // without a finger or mouse
+  return button;
+}
 function taskRow(t) {
-  const closed = isClosed(t);
-  return h("li", { cls: closed ? "closed" : "" },
+  const closed = isClosed(t), face = h("div", { cls: "face" },
     h("button", { cls: "tick" + (t.state === "done" ? " on" : ""), "aria-label": (closed ? "Put back: " : "Done: ") + t.title, onclick: e => { e.currentTarget.classList.toggle("on"); act(t, closed ? "open" : "done", closed ? "It is back on the list" : "Done").then(ok => ok || (homeSeen = "", showHome())); } }, h("i", {}, icon("check"))),
     h("button", { cls: "open", onclick: () => openTask(t) }, h("b", {}, t.title, t.fresh && h("span", { cls: "new", role: "img", "aria-label": "New" })), (t.question || t.now) && h("span", { cls: "dim" }, t.question || t.now),
       t.state === "later" ? h("span", { cls: "due" }, `Back ${day(t.look_again).toLowerCase()}`) : t.due_words && h("span", { cls: "due" + (t.due < isoDay(new Date()) ? " late" : "") }, cap(t.due_words))));
+  const row = h("li", { cls: "swipe" + (closed ? " closed" : "") }, tapped(h("button", { cls: "gone", tabindex: "-1", "aria-hidden": "true" }, "Delete"), () => remove(t)), face);
+  swipes(row, face, t);
+  return row;
 }
 function openSheet(title, ...inside) {
   const box = $("sheet");
@@ -302,7 +366,8 @@ function openTask(t) {
     t.question && h("div", { cls: "card ask" }, h("b", {}, t.question), h("div", { cls: "row" }, closed ? [press("It is still open", "open", "It is back on the list", {}, true), press("Leave it closed", t.state, "Saved")]
       : [press("Yes, it is done", "done", "Done", {}, true), press("No, not yet", t.state === "later" ? "open" : t.state, "Saved")])),
     h("div", { cls: "row" }, closed || t.state === "later" ? press("Put it back", closed ? "open" : "back", "It is back on the list", {}, true)
-      : [press("Done", "done", "Done", {}, true), h("button", { cls: "btn", onclick: () => { later.hidden = !later.hidden; } }, "Later"), press("Drop", "dropped", "Dropped")]), later,
+      : [press("Done", "done", "Done", {}, true), h("button", { cls: "btn", onclick: () => { later.hidden = !later.hidden; } }, "Later"), press("Drop", "dropped", "Dropped")],
+      h("button", { cls: "btn", onclick: () => { box.close(); remove(t); } }, "Delete")), later,
     t.finds.length > 0 && part("Options", h("ul", { cls: "lines" }, t.finds.map(f => h("li", {}, h("span", {}, out(f.link, f.what), f.chosen && h("b", {}, " (chosen)")), f.detail && h("span", { cls: "dim small" }, f.detail))))),
     t.artifacts.length > 0 && part("Reports and notes", [...t.artifacts].reverse().map(a => h("details", {}, h("summary", {}, a.title), h("div", { cls: "stack" }, a.text && a.text !== a.title && h("p", {}, withLinks(a.text)),
       a.points?.length > 0 && h("ul", { cls: "lines" }, a.points.map(p => h("li", {}, h("span", {}, p.text, " ", p.link && out(p.link))))), a.missing && h("p", { cls: "dim small" }, "Not found or not sure: " + a.missing), a.link && h("p", {}, out(a.link)))))),
@@ -545,6 +610,7 @@ async function begin() {
   else if ($("setup").children.length) go("home");  // alerts or the Home Screen still need something from them
 }
 document.addEventListener("visibilitychange", () => {
+  if (!visible()) removeNow();
   if (visible()) back();
   else { polling?.abort(); polling = null; if (recording) finishRecording(false); }
 });

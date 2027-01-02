@@ -510,11 +510,16 @@ async def lists(one):
         report("it can wait for a day", (await c.put(f"/api/tasks/{made}", json={"action": "later", "rev": mine["rev"], "until": day})).status_code == 200 and task(made)["look_again"] == day)
         report("an old screen can't change it", (await c.put(f"/api/tasks/{made}", json={"action": "done", "rev": mine["rev"]})).status_code == 409 and task(made)["state"] == "later")
         report("it comes back", (await c.put(f"/api/tasks/{made}", json={"action": "back", "rev": task(made)["rev"]})).status_code == 200 and task(made)["state"] == "open")
-        report("other actions aren't possible", {(await c.put(f"/api/tasks/{made}", json={"action": a, "rev": task(made)["rev"]})).status_code for a in ("delete", "merge", "", None, ["done"])} == {400})
+        report("other actions aren't possible", {(await c.put(f"/api/tasks/{made}", json={"action": a, "rev": task(made)["rev"]})).status_code for a in ("remove", "merge", "", None, ["done"])} == {400})
         report("a day that isn't one is refused", (await c.put(f"/api/tasks/{made}", json={"action": "later", "rev": task(made)["rev"], "until": "soon"})).status_code == 400 and task(made)["state"] == "open")
         await c.put(f"/api/tasks/{made}", json={"action": "done", "rev": task(made)["rev"]})
         shown = await home()
         report("done moves it to the finished ones", task(made)["state"] == "done" and made in [x["id"] for x in shown["finished"]] and made not in [x["id"] for x in shown["tasks"]])
+        old = task(made)["rev"] - 1
+        report("an old screen can't delete it", (await c.put(f"/api/tasks/{made}", json={"action": "delete", "rev": old})).status_code == 409 and task(made))
+        before = len(tasks.corrections(who))
+        report("a finished one can be deleted", (await c.put(f"/api/tasks/{made}", json={"action": "delete", "rev": task(made)["rev"]})).status_code == 200
+               and made not in [x["id"] for x in tasks.load(who)] and len(tasks.corrections(who)) == before)
         report("a task that isn't there is refused", (await c.put("/api/tasks/9999", json={"action": "done", "rev": 1})).status_code in (400, 409))
 
         lamp = parcel("Lamp delivery")

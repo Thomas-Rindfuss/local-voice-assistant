@@ -476,7 +476,7 @@ Tailscale has to be on when you open the app. Alerts also arrive without it.
 
 | In the app | What it does |
 | --- | --- |
-| **Tasks** | The questions, what is new, and your list. Tap the circle for done, or the task to see its details and history, or to choose **Later** or **Drop** |
+| **Tasks** | The questions, what is new, and your list. Tap the circle for done, or the task to see its details and history, or to choose **Later**, **Drop** or **Delete**. Swipe a task a little to the left for a **Delete** button, or all the way to delete it. **Undo** is there for five seconds. Finished tasks move to **Finished lately** |
 | **Chat** | Anything that you can ask an Echo, typed or with the microphone. It can read the answers aloud |
 | **Options**, top right | Alerts on this phone, and reading answers aloud |
 
